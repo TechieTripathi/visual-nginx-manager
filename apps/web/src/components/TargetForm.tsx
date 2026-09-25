@@ -1,7 +1,38 @@
-import { useState, type FormEvent } from 'react';
-import { api, type ChangeInfo, type ChangeRequest, type TargetInput } from '../api';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState, type FormEvent } from 'react';
+import { api, type ChangeInfo, type ChangeRequest, type DnsCheck, type TargetInput } from '../api';
 import { ChangeFlow } from './ChangeFlow';
 import { Button, ErrorText, Field, Input } from './ui';
+
+const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+/** Live FR-902 check: does the typed domain point to this server? */
+function DomainDns({ serverId, domain }: { serverId: string; domain: string }) {
+  const [debounced, setDebounced] = useState(domain);
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(domain.trim().toLowerCase()), 600);
+    return () => clearTimeout(t);
+  }, [domain]);
+  const valid = DOMAIN_RE.test(debounced);
+  const q = useQuery({
+    queryKey: ['dns', serverId, debounced],
+    queryFn: () => api.get<DnsCheck>(`/servers/${serverId}/dns?domain=${encodeURIComponent(debounced)}`),
+    enabled: valid,
+    staleTime: 30_000,
+  });
+  if (!debounced) return null;
+  if (!valid) return <p className="mt-1 text-xs text-slate-500">Enter a full domain name, e.g. shop.example.com</p>;
+  if (q.isFetching || debounced !== domain.trim().toLowerCase()) return <p className="mt-1 text-xs text-slate-500">Checking DNS…</p>;
+  if (q.error) return <p className="mt-1 text-xs text-red-700">DNS check failed: {(q.error as Error).message}</p>;
+  if (!q.data) return null;
+  const ok = q.data.status === 'points-here' && !q.data.message.includes('but also');
+  return (
+    <p role="status" className={`mt-1 text-xs ${ok ? 'text-emerald-700' : 'text-amber-800'}`}>
+      <span aria-hidden>{ok ? '✓ ' : '⚠ '}</span>
+      {q.data.message}
+    </p>
+  );
+}
 
 /** Collects a target (and optionally a domain), builds a preview, then hands over to ChangeFlow. */
 export function TargetChange({
@@ -47,6 +78,7 @@ export function TargetChange({
       {withDomain && (
         <Field label="Domain" hint="The DNS name visitors use. It should point to this server.">
           <Input value={domain} onChange={(e) => setDomain(e.target.value)} required placeholder="api.example.com" autoFocus />
+          <DomainDns serverId={serverId} domain={domain} />
         </Field>
       )}
       <div className="grid grid-cols-[6rem_1fr_7rem] gap-2">

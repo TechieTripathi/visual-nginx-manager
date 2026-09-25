@@ -2,6 +2,7 @@ import { ChangeRefused, planChange, semanticDiff, type ChangeRequest } from '@vn
 import { createTwoFilesPatch } from 'diff';
 import type { Types } from 'mongoose';
 import { analysisFromSnapshot, discover, sha256, type NginxInfo, type SnapshotFile } from './discovery.js';
+import { checkDomain } from './dns.js';
 import { Change, Snapshot, type ServerDoc } from './models.js';
 import { simulate, type PlannedFile } from './pipeline.js';
 import { getSession } from './ssh/sessions.js';
@@ -60,6 +61,11 @@ export async function createChange(server: ServerDoc, request: ChangeRequest) {
   const target = request.target;
   const listening = (snap.ports as { port: number }[] | null)?.some((l) => l.port === target.port);
   if (['127.0.0.1', 'localhost', '[::1]'].includes(target.host) && !listening) warnings.push(`Nothing is currently listening on ${target.host}:${target.port}.`);
+  if (request.kind === 'create-reverse-proxy') {
+    const dns = await domainCheck(server, request.domain);
+    if (dns.status !== 'points-here') warnings.push(`DNS: ${dns.message}`);
+    else if (dns.addresses.length > dns.addresses.filter((a) => dns.serverAddresses.includes(a)).length) warnings.push(`DNS: ${dns.message}`);
+  }
 
   return Change.create({
     serverId: server._id,
@@ -72,6 +78,15 @@ export async function createChange(server: ServerDoc, request: ChangeRequest) {
     expected: plan.expected,
     baseHashes: baseHashes(files),
   });
+}
+
+/** Checks where `domain` points, compared with this server's addresses from the latest discovery. */
+export async function domainCheck(server: ServerDoc, domain: string) {
+  const snap = await latestSnapshot(server._id);
+  const ips = String((snap?.system as { addresses?: string } | undefined)?.addresses ?? '')
+    .split(/\s+/)
+    .filter(Boolean);
+  return checkDomain(domain, { host: server.host, interfaceIps: ips });
 }
 
 /** FR-1402: restore = a new change that puts back the files a previous change modified, through the full pipeline. */

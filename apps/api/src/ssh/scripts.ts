@@ -35,7 +35,8 @@ uname -srm
 ( . /etc/os-release 2>/dev/null && echo "$PRETTY_NAME" ) || echo unknown
 nproc 2>/dev/null || echo ?
 cut -d' ' -f1 /proc/uptime 2>/dev/null || echo ?
-grep MemTotal /proc/meminfo 2>/dev/null | tr -s ' ' | cut -d' ' -f2 || echo ?`,
+grep MemTotal /proc/meminfo 2>/dev/null | tr -s ' ' | cut -d' ' -f2 || echo ?
+hostname -I 2>/dev/null || echo`,
 
   /** "systemd" when systemd manages nginx, else "direct". */
   serviceManager: `if [ -d /run/systemd/system ] && systemctl is-active --quiet nginx 2>/dev/null; then echo systemd; else echo direct; fi`,

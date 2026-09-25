@@ -101,6 +101,14 @@ export interface ChangeInfo {
   createdAt: string;
 }
 
+export interface DnsCheck {
+  domain: string;
+  status: 'points-here' | 'elsewhere' | 'not-found' | 'error' | 'invalid';
+  addresses: string[];
+  serverAddresses: string[];
+  message: string;
+}
+
 export interface TargetInput {
   scheme: 'http' | 'https';
   host: string;
