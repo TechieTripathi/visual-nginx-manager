@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { api, type ChangeInfo, type ChangeRequest, type Route, type SnapshotInfo } from '../api';
 import { ActionButton } from '../components/ActionButton';
+import { HttpsForm } from '../components/HttpsForm';
 import { TargetChange } from '../components/TargetForm';
 import { Alert, Badge, Button, Card, ErrorText, levelLabel, levelTone, Modal } from '../components/ui';
 
@@ -12,6 +13,7 @@ export function WebsitePage() {
   const { id = '', wid = '' } = useParams();
   const snapshot = useQuery({ queryKey: ['snapshot', id], queryFn: () => api.get<SnapshotInfo | null>(`/servers/${id}/snapshot`) });
   const [editing, setEditing] = useState<Route | null>(null);
+  const [https, setHttps] = useState(false);
 
   if (snapshot.error) return <ErrorText error={snapshot.error} />;
   const snap = snapshot.data;
@@ -46,6 +48,11 @@ export function WebsitePage() {
         </div>
         {w.domains.length > 1 && <p className="mt-2 text-sm text-slate-600">Names: {w.domains.join(', ')}</p>}
         <div className="mt-3 flex flex-wrap gap-2">
+          {w.enabled && !w.https && !w.isDefault && (
+            <Button variant="primary" onClick={() => setHttps(true)} disabled={!snap.canWrite}>
+              🔒 Enable HTTPS
+            </Button>
+          )}
           {w.enabled ? (
             <ActionButton label="Disable website" title={`Disable ${w.name}`} canWrite={snap.canWrite} create={plan({ kind: 'disable-website', websiteId: w.id })} />
           ) : (
@@ -143,6 +150,12 @@ export function WebsitePage() {
           </div>
         </Card>
       ))}
+
+      {https && (
+        <Modal title={`Enable HTTPS — ${w.name}`} onClose={() => setHttps(false)} wide>
+          <HttpsForm serverId={id} websiteId={w.id} domains={w.domains.filter((d) => d !== '_')} canWrite={snap.canWrite} onClose={() => setHttps(false)} />
+        </Modal>
+      )}
 
       {editing && (
         <Modal title={`Change proxy target — ${w.name} ${editing.path}`} onClose={() => setEditing(null)} wide>

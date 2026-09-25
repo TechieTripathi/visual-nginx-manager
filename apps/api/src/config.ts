@@ -14,4 +14,7 @@ export const config = {
   /** Remote directory for backups (FR-1105). */
   backupRoot: '/var/lib/vnm/backups',
   backupsToKeep: 20,
+  /** Where uploaded certificates go on the server, and where certbot keeps its live certificates. */
+  sslDir: process.env.VNM_SSL_DIR ?? '/etc/ssl/vnm',
+  letsencryptLive: process.env.VNM_LETSENCRYPT_LIVE ?? '/etc/letsencrypt/live',
 };

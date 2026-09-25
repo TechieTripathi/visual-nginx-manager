@@ -318,7 +318,8 @@ function buildServer(n: ENode, enabled: boolean, ctx: Ctx): ServerBlock {
     ssl,
     ...(serverRoot ? { root: serverRoot } : {}),
     ...(redirect ? { redirect } : {}),
-    httpsRedirect: !!redirect && redirect.url.startsWith('https://'),
+    // Server-level `return 301 https://…`, Certbot's `if`, or `location / { return 301 https://… }`.
+    httpsRedirect: (!!redirect && redirect.url.startsWith('https://')) || !!rootRoute?.redirect?.url.startsWith('https://'),
     routes,
     ...(accessLog ? { accessLog } : {}),
     ...(errorLog ? { errorLog } : {}),

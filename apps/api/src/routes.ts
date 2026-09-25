@@ -5,7 +5,7 @@ import { encrypt } from './crypto.js';
 import { log, registerSecret } from './log.js';
 import { Change, Lock, publicServer, Server, Snapshot, type ServerDoc } from './models.js';
 import { changeEvents, runChange } from './pipeline.js';
-import { createChange, createRestore, createServiceChange, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
+import { createChange, createHttpsChange, createRestore, createServiceChange, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
 import { checkPrivateKey, checkTcp, connect, HostKeyChanged, HostKeyUnknown, SshError } from './ssh/connection.js';
 import { CommandRefused } from './ssh/remote.js';
 import { closeSession, forgetServer, getSession, hasSudoPassword, setSudoPassword, targetFor } from './ssh/sessions.js';
@@ -242,6 +242,28 @@ api.post(
     const s = await loadServer(String(req.params.id));
     const { action } = z.object({ action: z.enum(['reload', 'restart', 'start', 'stop']) }).parse(req.body);
     res.status(201).json(publicChange(await createServiceChange(s, action)));
+  }),
+);
+
+/** FR-902/903: enable HTTPS with Let's Encrypt or the operator's own certificate. Creates a change to preview. */
+api.post(
+  '/servers/:id/https',
+  h(async (req, res) => {
+    const s = await loadServer(String(req.params.id));
+    // Register the key first, so it is redacted even from validation errors.
+    registerSecret(typeof req.body?.privateKey === 'string' ? req.body.privateKey : undefined);
+    const body = z
+      .object({
+        websiteId: z.string().max(100),
+        method: z.enum(['letsencrypt', 'custom']),
+        email: z.string().trim().max(254).optional(),
+        certificate: z.string().max(100_000).optional(),
+        privateKey: z.string().max(20_000).optional(),
+        redirect: z.boolean().default(true),
+      })
+      .parse(req.body);
+    const c = await createHttpsChange(s, { ...body, ...(body.email ? { email: body.email } : { email: undefined }) });
+    res.status(201).json(publicChange(c));
   }),
 );
 

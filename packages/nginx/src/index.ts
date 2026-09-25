@@ -6,3 +6,4 @@ export * from './model.js';
 export * from './diff.js';
 export * from './validate.js';
 export * from './changes.js';
+export * from './https.js';

@@ -168,3 +168,42 @@ describe('website and route removal', () => {
     expect(() => planChange(a, { kind: 'remove-route', routeId: api.routes[0]!.id })).toThrow(/only route/);
   });
 });
+
+describe('enable HTTPS', () => {
+  const a = labAnalysis();
+  const id = (an: typeof a, name: string) => an.model.websites.find((w) => w.name === name && w.enabled)!.id;
+  const LE = { certificate: '/etc/letsencrypt/live/api.lab.test/fullchain.pem', key: '/etc/letsencrypt/live/api.lab.test/privkey.pem' };
+
+  it('adds the ACME challenge location at the end of the server block, and only that', () => {
+    const p = planChange(a, { kind: 'add-acme-location', websiteId: id(a, 'api.lab.test') });
+    const c = p.changes[0]!;
+    expect(c.after).toBe(c.before!.replace('    }\n}\n', '    }\n    location ^~ /.well-known/acme-challenge/ {\n        root /var/www/vnm-acme;\n    }\n}\n'));
+  });
+
+  it('moves the site to 443 with the certificate and adds a port-80 redirect block', () => {
+    const a1 = applyPlanInMemory(a, planChange(a, { kind: 'add-acme-location', websiteId: id(a, 'api.lab.test') }));
+    const p = planChange(a1, { kind: 'enable-https-config', websiteId: id(a1, 'api.lab.test'), ...LE, redirect: true, acme: true });
+    const after = p.changes[0]!.after;
+    expect(after).toContain('    listen 443 ssl;\n    listen [::]:443 ssl;\n    ssl_certificate /etc/letsencrypt/live/api.lab.test/fullchain.pem;\n');
+    expect(after).toContain('server {\n    listen 80;\n    listen [::]:80;\n    server_name api.lab.test;\n    location ^~ /.well-known/acme-challenge/');
+    expect(after).toContain('        return 301 https://$host$request_uri;');
+    // Everything else in the block is byte-identical.
+    expect(after).toContain('    location / {\n        proxy_pass http://127.0.0.1:3000;\n        include snippets/proxy-headers.conf;\n    }');
+    const w = applyPlanInMemory(a1, p).model.websites.find((x) => x.name === 'api.lab.test')!;
+    expect(w).toMatchObject({ https: true, httpToHttps: true, type: 'reverse_proxy' });
+  });
+
+  it('can keep HTTP available instead of redirecting', () => {
+    const p = planChange(a, { kind: 'enable-https-config', websiteId: id(a, 'api.lab.test'), certificate: '/etc/ssl/vnm/x/fullchain.pem', key: '/etc/ssl/vnm/x/privkey.pem', redirect: false, acme: false });
+    const after = p.changes[0]!.after;
+    expect(after).toContain('    listen 80;\n    listen [::]:80;\n    listen 443 ssl;\n    listen [::]:443 ssl;\n');
+    expect(applyPlanInMemory(a, p).model.websites.find((x) => x.name === 'api.lab.test')).toMatchObject({ https: true, httpToHttps: false });
+  });
+
+  it('refuses unsafe certificate paths, redirect-only sites, and sites that already have HTTPS', () => {
+    expect(() => planChange(a, { kind: 'enable-https-config', websiteId: id(a, 'api.lab.test'), certificate: '/etc/x; include /etc/shadow', key: '/k', redirect: true, acme: false })).toThrow(/Unsafe certificate path/);
+    expect(() => planChange(a, { kind: 'add-acme-location', websiteId: id(a, 'redirect.lab.test') })).toThrow(/only redirects/);
+    const done = applyPlanInMemory(a, planChange(a, { kind: 'enable-https-config', websiteId: id(a, 'api.lab.test'), ...LE, redirect: true, acme: false }));
+    expect(() => planChange(done, { kind: 'add-acme-location', websiteId: id(done, 'api.lab.test') })).toThrow(/already has HTTPS/);
+  });
+});

@@ -77,7 +77,7 @@ export interface SnapshotInfo {
 
 export type { ModelIssue };
 
-export type ChangeStatus = 'previewed' | 'running' | 'applied' | 'applied-with-warnings' | 'failed' | 'rolled-back' | 'rollback-failed' | 'cancelled';
+export type ChangeStatus = 'previewed' | 'running' | 'applied' | 'applied-with-warnings' | 'partially-applied' | 'failed' | 'rolled-back' | 'rollback-failed' | 'cancelled';
 
 export interface Step {
   step: string;
