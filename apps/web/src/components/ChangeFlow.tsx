@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { api, type ChangeInfo, type ChangeStatus, type Step } from '../api';
+import { api, type ChangeInfo, type ChangeStatus, type Impact, type Risk, type Step } from '../api';
 import { TargetSummary, useWorkTarget } from './WorkTarget';
 import { ErrorText, Notice } from './app';
 
@@ -67,6 +67,94 @@ export function Steps({ steps }: { steps: Step[] }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+const riskView = {
+  low: { label: 'Low risk', variant: 'success' },
+  medium: { label: 'Medium risk', variant: 'warning' },
+  high: { label: 'High risk', variant: 'danger' },
+} as const;
+
+const scopeText: Record<Impact['scope'], string> = {
+  none: 'No configuration changes.',
+  site: 'Only this website is affected.',
+  shared: 'Shared configuration: more than one site or a shared pool/zone is affected.',
+  global: 'Server-wide: every website on this Nginx is affected.',
+};
+
+/** Risk and impact of a change, in plain language, with the full detail one click away. */
+export function ImpactPanel({ impact, risk }: { impact?: Impact; risk?: Risk }) {
+  const [open, setOpen] = useState(false);
+  if (!impact || !risk) return null;
+  const r = riskView[risk.level];
+  const extra = impact.upstreams.length + impact.cacheZones.length + impact.rateZones.length + impact.streams.length + impact.files.length;
+  return (
+    <section aria-label="Impact and risk" className="space-y-2 rounded-md border p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant={r.variant}>{r.label}</Badge>
+        <span className="text-sm">{scopeText[impact.scope]}</span>
+      </div>
+      <ul className="list-disc space-y-0.5 pl-5 text-sm text-muted-foreground">
+        {risk.reasons.map((x) => (
+          <li key={x}>{x}</li>
+        ))}
+      </ul>
+      {impact.websites.length > 0 && (
+        <div className="text-sm">
+          <span className="text-muted-foreground">Affected website{impact.websites.length === 1 ? '' : 's'}: </span>
+          {impact.websites.map((w) => w.name).join(', ')}
+        </div>
+      )}
+      {extra > 0 && (
+        <div>
+          <Button variant="ghost" size="sm" className="-ml-2" onClick={() => setOpen(!open)} aria-expanded={open}>
+            <ChevronRightIcon className={open ? 'rotate-90' : ''} aria-hidden />
+            {open ? 'Hide full impact' : 'View full impact'}
+          </Button>
+          {open && (
+            <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+              {impact.upstreams.length > 0 && (
+                <>
+                  <dt className="text-muted-foreground">Backend pools</dt>
+                  <dd>{impact.upstreams.join(', ')}</dd>
+                </>
+              )}
+              {impact.cacheZones.length > 0 && (
+                <>
+                  <dt className="text-muted-foreground">Cache zones</dt>
+                  <dd>{impact.cacheZones.join(', ')}</dd>
+                </>
+              )}
+              {impact.rateZones.length > 0 && (
+                <>
+                  <dt className="text-muted-foreground">Rate-limit zones</dt>
+                  <dd>{impact.rateZones.join(', ')}</dd>
+                </>
+              )}
+              {impact.streams.length > 0 && (
+                <>
+                  <dt className="text-muted-foreground">TCP/UDP proxies</dt>
+                  <dd>{impact.streams.map((s) => s.label).join(', ')}</dd>
+                </>
+              )}
+              {impact.files.length > 0 && (
+                <>
+                  <dt className="text-muted-foreground">Configuration files</dt>
+                  <dd className="font-mono text-xs break-all">{impact.files.join(', ')}</dd>
+                </>
+              )}
+              {impact.explanation.length > 0 && (
+                <>
+                  <dt className="text-muted-foreground">Why</dt>
+                  <dd>{impact.explanation.join(' ')}</dd>
+                </>
+              )}
+            </dl>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -155,9 +243,10 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
             </li>
           ))}
         </ul>
-        <p className="mt-1 text-xs text-muted-foreground">Other configuration: no changes.</p>
       </div>
       )}
+
+      <ImpactPanel {...(change.impact ? { impact: change.impact } : {})} {...(change.risk ? { risk: change.risk } : {})} />
 
       {change.warnings.map((w) => (
         <Notice key={w} tone="warning">

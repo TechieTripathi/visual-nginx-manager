@@ -28,7 +28,7 @@ CI (`.github/workflows/ci.yml`) runs lint, typecheck, test and `npm audit --audi
 ## Architecture
 
 ```
-packages/nginx   pure TS, no I/O: tokenize → parse → config (includes) → model → changes (plan) → diff
+packages/nginx   pure TS, no I/O: tokenize → parse → config (includes) → scope/model → plan (intent registry) → facts/impact/risk
 apps/api         Express 5 + Mongoose + ssh2: sessions, discovery, change planning, apply pipeline
 apps/web         React 19 + Vite + Tailwind v4 + shadcn/ui + TanStack Query + React Router 7
 ```
@@ -36,9 +36,10 @@ apps/web         React 19 + Vite + Tailwind v4 + shadcn/ui + TanStack Query + Re
 **The core loop spans all three:**
 
 1. **Discovery** (`apps/api/src/discovery.ts`, `services.ts#runDiscovery`) reads `nginx -T` only to learn *which* files are loaded, then reads each file's **on-disk bytes** (FR-402) and stores an immutable snapshot in MongoDB. Websites and routes are **never stored as records**: `analysisFromSnapshot` re-derives the model from snapshot files on every request.
-2. **Planning** (`packages/nginx/src/changes.ts#planChange`) turns a `ChangeRequest` into file edits. `applyPlanInMemory` re-analyzes the result, and `checkIntent` diffs the before/after models and **refuses** the change if it touches anything beyond what was asked (G4). New change kinds need a branch in `checkIntent`.
-3. **Preview**: `services.ts#createChange` stores a `Change` (diff, warnings, base hashes, optional `confirmText`) with status `previewed`. Nothing touches the server yet.
-4. **Apply** (`apps/api/src/pipeline.ts#runChange`): lock → drift check against base hashes → health baseline → backup to `/var/lib/vnm/backups/<id>` → atomic write → verify on disk → `nginx -t` → reload (verified: same master, new workers) → health checks → rollback on failure. It runs server-side, independent of the browser. Progress streams over SSE (`/api/changes/:id/events`), and the UI falls back to polling. Restore creates a new change through the same pipeline.
+2. **Planning** (`packages/nginx/src/plan.ts#planChange`) is the single entry point. Every kind of change is an **intent** in the registry (`registerIntent`): a planner (usually built with `EditSet` from `edits.ts`), a base risk, an optional kind-specific `check`, and an `allowed` blast-radius guard (scope keys the change may touch). `planChange` applies the plan in memory (`applyPlanInMemory`), refuses new parse errors, computes the website-level `semanticDiff` **and** the generic directive-level `factsDiff`, runs the checks, then attaches `impact` (`impact.ts`: affected sites, shared pools/zones, global) and `risk` (`risk.ts`). High risk ⇒ typed confirmation. **New features add an intent; they never bypass this.**
+   Engine helpers: `scope.ts` (context tree), `directives.ts` (inheritance/default table), `effective.ts#resolveEffective` (effective value + source + override), `locations.ts` (location-precedence simulator), `generate.ts` (site/pool/stream templates).
+3. **Preview**: `services.ts#createChange` stores a `Change` (diff, warnings, base hashes, `expectedFacts`, `impact`, `risk`, optional `confirmText`) with status `previewed`. Nothing touches the server yet.
+4. **Apply** (`apps/api/src/pipeline.ts#runChange`): lock → drift check against base hashes → health baseline → backup to `/var/lib/vnm/backups/<id>` → atomic write → verify on disk (bytes, website diff **and** generic facts diff) → `nginx -t` → reload (verified: same master, new workers) → health checks → rollback on failure. It runs server-side, independent of the browser. Progress streams over SSE (`/api/changes/:id/events`), and the UI falls back to polling. Restore creates a new change through the same pipeline.
 
 **Editing model (G1/G3):** the tokenizer records each token's source span. Edits splice text into the original string (`applyEdits`). Files are never re-serialized from tokens, so bytes outside an edit are preserved by construction. Anything the model doesn't fully understand (shared snippets, `if`, regex/nested locations, upstreams, variable `proxy_pass`) is classified Partially managed or Read-only (`ManagementLevel`), shown, and never edited. Whole-file actions (enable, disable, delete website) are the exception (FR-805).
 
@@ -65,4 +66,6 @@ apps/web         React 19 + Vite + Tailwind v4 + shadcn/ui + TanStack Query + Re
 ## Tests
 
 - `packages/nginx/test/fixtures/` is a sample `/etc/nginx`. `labFiles()` / `labAnalysis()` in `test/helpers.ts` build discovery-shaped input from it: sites in `ENABLED` get a `sites-enabled/` symlink entry.
-- `apps/api/test` covers remote command building (a fake `RawExec`), DNS and certificate checks. fast-check is available for property tests.
+- `packages/nginx/test/corpus/<case>/` holds 30+ realistic config trees (`root/` mirrors `/`, `case.json` has the main path, symlinks and expectations). `corpus.test.ts` checks parsing, token spans, expectations, engine invariants, that every planner either plans safely or refuses with `ChangeRefused`, and the ≥80% Managed/Partial metric. Add a case whenever a real server shows a new layout.
+- `apps/api/test/fakehost/` is a **test-only** simulated server (fake `nginx`, `ps`, `curl`, `certbot`, `mkdir` on PATH, a temp `/etc/nginx`). Tests swap SSH for it with `vi.mock('../src/ssh/sessions.js', …sessionsMock)`; the app has no hook for it. `pipeline.test.ts` runs the real pipeline end to end (needs local MongoDB; skipped otherwise).
+- `apps/api/test` also covers remote command building (a fake `RawExec`), DNS and certificate checks. fast-check is available for property tests.
