@@ -1,35 +1,25 @@
 import { ShieldCheckIcon } from 'lucide-react';
+import { useState } from 'react';
 import { Link } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import type { CertificateView, ExpiryLevel } from '../api';
-import { EmptyState, Notice, PageHeader, Panel } from '../components/app';
+import type { CertificateView } from '../api';
+import { CertificateBadge } from '../components/CertificateBadge';
+import { HttpsForm } from '../components/HttpsForm';
+import { WorkTargetProvider } from '../components/WorkTarget';
+import { EmptyState, Modal, Notice, PageHeader, Panel } from '../components/app';
 import { NotDiscovered } from './NotDiscovered';
 import { useServer } from './ServerLayout';
-
-const expiryView: Record<ExpiryLevel, { label: (d: number) => string; variant: 'success' | 'warning' | 'danger' }> = {
-  valid: { label: (d) => `Valid · ${d} days left`, variant: 'success' },
-  expiring: { label: (d) => `Expires in ${d} days`, variant: 'warning' },
-  soon: { label: (d) => `Expires in ${d} days`, variant: 'danger' },
-  critical: { label: (d) => `Expires in ${d} day${d === 1 ? '' : 's'}!`, variant: 'danger' },
-  expired: { label: (d) => `Expired ${-d} day${d === -1 ? '' : 's'} ago`, variant: 'danger' },
-};
-
-/** Status badge for a certificate (text, never colour alone). */
-export function CertificateBadge({ cert }: { cert: Pick<CertificateView, 'state' | 'expiry'> }) {
-  if (cert.state === 'missing') return <Badge variant="danger">Certificate file missing</Badge>;
-  if (cert.state !== 'ok' || !cert.expiry) return <Badge variant="danger">Certificate unreadable</Badge>;
-  const v = expiryView[cert.expiry.level];
-  return <Badge variant={v.variant}>{v.label(cert.expiry.daysLeft)}</Badge>;
-}
 
 const rank = (c: CertificateView) => (c.state !== 'ok' ? -1000 : (c.expiry?.daysLeft ?? 0));
 const date = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—');
 
 /** FR-408/409, US-704: every certificate the configuration uses, most urgent first. Metadata only, never keys. */
 export function CertificatesPage() {
-  const { id, snap, discover, discovering } = useServer();
+  const { id, server, snap, discover, discovering } = useServer();
+  const [replace, setReplace] = useState<{ websiteId: string; current: string } | null>(null);
   if (!snap) return <NotDiscovered title="Certificates" />;
+  const replacing = replace && snap.model?.websites.find((w) => w.id === replace.websiteId);
   const certs = [...snap.certificates].sort((a, b) => rank(a) - rank(b));
   const urgent = certs.filter((c) => c.state !== 'ok' || (c.expiry && c.expiry.level !== 'valid'));
 
@@ -85,11 +75,16 @@ export function CertificatesPage() {
             <dt className="text-muted-foreground">Used by</dt>
             <dd className="space-y-0.5">
               {c.websites.map((w) => (
-                <div key={w.id}>
+                <div key={w.id} className="flex flex-wrap items-center gap-x-2">
                   <Link to={`/servers/${id}/websites/${w.id}`} className="text-primary hover:underline">
                     {w.name}
                   </Link>
-                  {w.uncovered.length > 0 && <span className="ml-2 text-xs text-red-800">not covered: {w.uncovered.join(', ')}</span>}
+                  {w.uncovered.length > 0 && <span className="text-xs text-red-800">not covered: {w.uncovered.join(', ')}</span>}
+                  {snap.model?.websites.some((x) => x.id === w.id && x.enabled && x.https) && (
+                    <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={!snap.canWrite} onClick={() => setReplace({ websiteId: w.id, current: c.path })}>
+                      Replace…
+                    </Button>
+                  )}
                 </div>
               ))}
             </dd>
@@ -105,6 +100,22 @@ export function CertificatesPage() {
         </Panel>
       ))}
       <p className="text-xs text-muted-foreground">Days left are counted from now; certificate files are re-read on each Refresh.</p>
+      {replacing && replace && (
+        <WorkTargetProvider value={{ server: { id, name: server.name, host: server.host }, website: { name: replacing.name } }}>
+          <Modal title={`Replace certificate — ${replacing.name}`} onClose={() => setReplace(null)} wide>
+            <HttpsForm
+              serverId={id}
+              websiteId={replacing.id}
+              domains={replacing.domains.filter((d) => d !== '_')}
+              canWrite={snap.canWrite}
+              onClose={() => setReplace(null)}
+              replacing={replacing.https}
+              certificates={snap.certificates}
+              current={replace.current}
+            />
+          </Modal>
+        </WorkTargetProvider>
+      )}
     </div>
   );
 }

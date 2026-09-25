@@ -1,27 +1,87 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Textarea } from '@/components/ui/textarea';
-import { api, type ChangeInfo } from '../api';
+import { api, type CertificateView, type ChangeInfo } from '../api';
+import { CertificateBadge } from './CertificateBadge';
 import { ChangeFlow } from './ChangeFlow';
 import { TargetSummary } from './WorkTarget';
 import { ErrorText, Field, Notice } from './app';
 
-/** FR-902/903: choose Let's Encrypt or your own certificate, then preview the change. */
-export function HttpsForm({ serverId, websiteId, domains, canWrite, onClose }: { serverId: string; websiteId: string; domains: string[]; canWrite: boolean; onClose: () => void }) {
-  const [method, setMethod] = useState<'letsencrypt' | 'custom'>('letsencrypt');
+type Method = 'letsencrypt' | 'existing' | 'custom' | 'pfx';
+
+/** Does certificate name `pattern` (e.g. "*.example.com") cover `domain`? Wildcards cover one label. */
+function covers(pattern: string, domain: string): boolean {
+  const p = pattern.toLowerCase();
+  const d = domain.toLowerCase();
+  return p === d || (p.startsWith('*.') && d.includes('.') && d.slice(d.indexOf('.') + 1) === p.slice(2));
+}
+
+function base64(buf: ArrayBuffer): string {
+  let s = '';
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+function Choice({ value, children }: { value: Method; children: ReactNode }) {
+  return (
+    <label className="flex items-start gap-2.5 rounded-md border p-3 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-sidebar-accent">
+      <RadioGroupItem value={value} className="mt-0.5" />
+      <span>{children}</span>
+    </label>
+  );
+}
+
+/**
+ * FR-902/903/907: enable HTTPS (Let's Encrypt or your own certificate), or — when the site already
+ * has HTTPS — replace its certificate. Own certificates can be pasted/uploaded as PEM, uploaded as a
+ * .pfx/.p12 bundle, or picked from the certificates already on the server.
+ */
+export function HttpsForm({
+  serverId,
+  websiteId,
+  domains,
+  canWrite,
+  onClose,
+  replacing = false,
+  certificates = [],
+  current,
+}: {
+  serverId: string;
+  websiteId: string;
+  domains: string[];
+  canWrite: boolean;
+  onClose: () => void;
+  /** The site already has HTTPS: only the certificate changes. */
+  replacing?: boolean;
+  /** Certificates found on the server (from discovery), offered for reuse. */
+  certificates?: CertificateView[];
+  /** The certificate the site uses now. */
+  current?: string;
+}) {
+  const [method, setMethod] = useState<Method>(replacing ? 'custom' : 'letsencrypt');
   const [email, setEmail] = useState('');
   const [certificate, setCertificate] = useState('');
   const [privateKey, setPrivateKey] = useState('');
+  const [pfx, setPfx] = useState<{ name: string; data: string } | null>(null);
+  const [pfxPassword, setPfxPassword] = useState('');
+  const [certificatePath, setCertificatePath] = useState('');
   const [redirect, setRedirect] = useState(true);
   const [change, setChange] = useState<ChangeInfo | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
+  const usable = certificates.filter((c) => c.state === 'ok' && c.expiry && c.expiry.level !== 'expired' && c.path !== current);
+
   const load = (set: (v: string) => void) => async (file: File | undefined) => {
     if (file && file.size < 100_000) set(await file.text());
+  };
+  const loadPfx = async (file: File | undefined) => {
+    setPfx(file && file.size < 100_000 ? { name: file.name, data: base64(await file.arrayBuffer()) } : null);
   };
 
   async function preview(e: FormEvent) {
@@ -29,9 +89,20 @@ export function HttpsForm({ serverId, websiteId, domains, canWrite, onClose }: {
     setBusy(true);
     setError(null);
     try {
-      const body = method === 'letsencrypt' ? { websiteId, method, redirect, ...(email ? { email } : {}) } : { websiteId, method, redirect, certificate, privateKey };
+      const common = { websiteId, method, redirect };
+      const body =
+        method === 'letsencrypt'
+          ? { ...common, ...(email ? { email } : {}) }
+          : method === 'existing'
+            ? { ...common, certificatePath }
+            : method === 'pfx'
+              ? { ...common, pfx: pfx?.data ?? '', pfxPassword }
+              : { ...common, certificate, privateKey };
       setChange(await api.post<ChangeInfo>(`/servers/${serverId}/https`, body));
-      setPrivateKey(''); // don't keep the key in the page once VNM has it
+      // Don't keep secrets in the page once VNM has them.
+      setPrivateKey('');
+      setPfx(null);
+      setPfxPassword('');
     } catch (err) {
       setError(err);
     } finally {
@@ -45,26 +116,34 @@ export function HttpsForm({ serverId, websiteId, domains, canWrite, onClose }: {
     <form onSubmit={preview} className="space-y-4">
       <TargetSummary />
       <p className="text-sm text-muted-foreground">Names on the certificate: {domains.join(', ')}</p>
-      <RadioGroup value={method} onValueChange={(v) => setMethod(v as 'letsencrypt' | 'custom')} className="gap-2 text-sm" aria-label="Certificate source">
-        <label className="flex items-start gap-2.5 rounded-md border p-3 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-sidebar-accent">
-          <RadioGroupItem value="letsencrypt" className="mt-0.5" />
-          <span>
+      {replacing && current && (
+        <p className="text-sm text-muted-foreground">
+          Now using <span className="font-mono text-xs break-all">{current}</span>. Only the certificate changes; ports and redirects stay as they are, and the old files are kept.
+        </p>
+      )}
+      <RadioGroup value={method} onValueChange={(v) => setMethod(v as Method)} className="gap-2 text-sm" aria-label="Certificate source">
+        {!replacing && (
+          <Choice value="letsencrypt">
             <strong>Let's Encrypt</strong> — free, automatic, renews itself. Every name must point to this server, and <span className="font-mono">certbot</span> must be installed.
-          </span>
-        </label>
-        <label className="flex items-start gap-2.5 rounded-md border p-3 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-sidebar-accent">
-          <RadioGroupItem value="custom" className="mt-0.5" />
-          <span>
-            <strong>Use my own certificate</strong> — e.g. from your SSL provider or company CA. You renew it yourself.
-          </span>
-        </label>
+          </Choice>
+        )}
+        <Choice value="custom">
+          <strong>Upload my certificate (PEM)</strong> — e.g. from your SSL provider or company CA. You renew it yourself.
+        </Choice>
+        <Choice value="pfx">
+          <strong>Upload a .pfx / .p12 file</strong> — the certificate and key in one password-protected file (common from Windows/IIS and some providers).
+        </Choice>
+        <Choice value="existing">
+          <strong>A certificate already on this server</strong> — reuse one another site uses (e.g. a wildcard). Nothing is uploaded.
+        </Choice>
       </RadioGroup>
 
-      {method === 'letsencrypt' ? (
+      {method === 'letsencrypt' && (
         <Field label="Email for expiry notices (recommended)">
           <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
         </Field>
-      ) : (
+      )}
+      {method === 'custom' && (
         <>
           <Field label="Certificate (PEM)" hint="Your certificate first, then any intermediate / CA bundle certificates.">
             <Textarea rows={6} value={certificate} onChange={(e) => setCertificate(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" required spellCheck={false} />
@@ -76,10 +155,49 @@ export function HttpsForm({ serverId, websiteId, domains, canWrite, onClose }: {
           </Field>
         </>
       )}
+      {method === 'pfx' && (
+        <>
+          <Field label=".pfx / .p12 file" hint="Converted to PEM by VNM; the key is stored on the server with mode 0600.">
+            <Input type="file" accept=".pfx,.p12,application/x-pkcs12" aria-label="Choose .pfx file" required onChange={(e) => loadPfx(e.target.files?.[0])} />
+          </Field>
+          <Field label="Password of the .pfx file" hint="Used once to open the file; never stored.">
+            <Input type="password" value={pfxPassword} onChange={(e) => setPfxPassword(e.target.value)} autoComplete="off" />
+          </Field>
+        </>
+      )}
+      {method === 'existing' &&
+        (usable.length === 0 ? (
+          <Notice tone="info">No other valid certificates were found on this server. Refresh discovery if you just added one.</Notice>
+        ) : (
+          <RadioGroup value={certificatePath} onValueChange={setCertificatePath} className="gap-2 text-sm" aria-label="Certificate on the server">
+            {usable.map((c) => {
+              const missing = domains.filter((d) => !c.names.some((n) => covers(n, d)));
+              return (
+                <label key={c.path} className="flex items-start gap-2.5 rounded-md border p-3 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-sidebar-accent">
+                  <RadioGroupItem value={c.path} className="mt-0.5" />
+                  <span className="min-w-0 space-y-1">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <strong>{c.subject ?? c.path}</strong>
+                      <CertificateBadge cert={c} />
+                      {missing.length === 0 ? <Badge variant="success">Covers this site</Badge> : <Badge variant="danger">Does not cover {missing.join(', ')}</Badge>}
+                    </span>
+                    <span className="block text-muted-foreground">
+                      {c.names.join(', ')} · {c.issuer ?? 'unknown issuer'}
+                      {c.websites.length > 0 && ` · used by ${c.websites.map((w) => w.name).join(', ')}`}
+                    </span>
+                    <span className="block font-mono text-xs break-all text-muted-foreground">{c.path}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </RadioGroup>
+        ))}
 
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox checked={redirect} onCheckedChange={(v) => setRedirect(v === true)} /> Redirect HTTP → HTTPS (recommended)
-      </label>
+      {!replacing && (
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={redirect} onCheckedChange={(v) => setRedirect(v === true)} /> Redirect HTTP → HTTPS (recommended)
+        </label>
+      )}
       {method === 'letsencrypt' && (
         <Notice tone="info">
           Three steps, each checked: add a challenge location → issue the certificate with certbot → switch the site to HTTPS. If certbot fails, only the harmless challenge location stays.
@@ -90,7 +208,7 @@ export function HttpsForm({ serverId, websiteId, domains, canWrite, onClose }: {
         <Button variant="outline" type="button" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" variant="default" busy={busy} disabled={!canWrite}>
+        <Button type="submit" variant="default" busy={busy} disabled={!canWrite || (method === 'existing' && !certificatePath) || (method === 'pfx' && !pfx)}>
           {method === 'letsencrypt' ? 'Check and preview' : 'Check certificate and preview'}
         </Button>
       </div>

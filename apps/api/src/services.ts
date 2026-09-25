@@ -1,11 +1,13 @@
-import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, factsDiff, impactOf, isValidDomain, planChange, semanticDiff, type ChangeRequest } from '@vnm/nginx';
-import { checkCustomCertificate } from './certs.js';
+import { randomBytes } from 'node:crypto';
+import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, factsDiff, impactOf, isValidDomain, planChange, semanticDiff, type Analysis, type ChangePlan, type ChangeRequest } from '@vnm/nginx';
+import { checkCustomCertificate, covers, expiryOf, type CertificateInfo } from './certs.js';
 import { config } from './config.js';
 import { encrypt } from './crypto.js';
 import { createTwoFilesPatch } from 'diff';
 import type { Types } from 'mongoose';
 import { analysisFromSnapshot, discover, sha256, type NginxInfo, type SnapshotFile } from './discovery.js';
 import { checkDomain } from './dns.js';
+import { pfxToPem } from './pfx.js';
 import type { EnvironmentInfo } from './environment.js';
 import { Change, Snapshot, type ServerDoc } from './models.js';
 import { simulate, type Phase, type PlannedFile } from './pipeline.js';
@@ -150,11 +152,30 @@ export async function domainCheck(server: ServerDoc, domain: string) {
 
 export interface HttpsInput {
   websiteId: string;
-  method: 'letsencrypt' | 'custom';
+  /** Let's Encrypt, pasted PEM, an uploaded .pfx/.p12, or a certificate already on the server. */
+  method: 'letsencrypt' | 'custom' | 'pfx' | 'existing';
   email?: string;
   certificate?: string;
   privateKey?: string;
+  /** Base64 of the .pfx/.p12 file, and its password (never stored). */
+  pfx?: string;
+  pfxPassword?: string;
+  /** For `existing`: a certificate path from the latest discovery. */
+  certificatePath?: string;
+  /** Enabling only; replacing a certificate keeps the site's ports and redirects as they are. */
   redirect: boolean;
+}
+
+/**
+ * The private key that goes with a certificate already on the server. Taken only from the
+ * configuration (another block pairing them) or certbot's layout; never chosen by the user.
+ */
+export function keyForCertificate(a: Analysis, certPath: string): string | undefined {
+  const pairs = a.model.servers.filter((s) => s.ssl.certificate === certPath && s.ssl.key).sort((x, y) => Number(y.enabled) - Number(x.enabled));
+  if (pairs[0]) return pairs[0].ssl.key;
+  const live = config.letsencryptLive.replace(/\/+$/, '') + '/';
+  const name = certPath.startsWith(live) ? /^([A-Za-z0-9._-]+)\/(?:fullchain|cert)\.pem$/.exec(certPath.slice(live.length))?.[1] : undefined;
+  return name ? `${live}${name}/privkey.pem` : undefined;
 }
 
 const EMAIL = /^[^\s@]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,}$/i;
@@ -176,9 +197,26 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
   let phases: Phase[];
   let summary: string;
 
+  // A site that already has HTTPS gets its certificate replaced; ports and redirects stay as they are.
+  const replacing = w.https;
+  const title = replacing ? 'Replace certificate' : 'Enable HTTPS';
+  const redirectNote = !replacing && input.redirect ? ', redirect HTTP → HTTPS' : '';
+  const planFor = (certificate: string, key: string): ChangePlan =>
+    replacing
+      ? planChange(analysis, { kind: 'replace-certificate', websiteId: w.id, certificate, key })
+      : planChange(analysis, { kind: 'enable-https-config', websiteId: w.id, certificate, key, redirect: input.redirect, acme: false });
+  const configPhase = (plan: ChangePlan, extra: PlannedFile[] = [], mkdirs?: Phase['mkdirs']): Phase => {
+    const files = [...extra, ...plan.changes];
+    warnings.push(...plan.warnings);
+    return { title, files, expected: plan.expected, expectedFacts: plan.facts, baseHashes: baseHashes(files), ...(mkdirs ? { mkdirs } : {}) };
+  };
+
   if (input.method === 'letsencrypt') {
+    if (replacing) throw new ChangeRefused(`${w.name} already has HTTPS. Switching an existing site to Let's Encrypt is not supported yet; upload a certificate or pick one already on the server instead.`);
     if (w.domains.some((d) => d.includes('*'))) throw new ChangeRefused('Wildcard names need a DNS challenge, which VNM does not support. Use your own certificate instead.');
     if (input.email && !EMAIL.test(input.email)) throw new ChangeRefused(`"${input.email}" is not a valid email address.`);
+    // Refuse sites Let's Encrypt can't validate (no port 80) before calling out to anything.
+    const planA = planChange(analysis, { kind: 'add-acme-location', websiteId: w.id });
     const version = await session.remote.run(['certbot', '--version']);
     if (version.code !== 0) {
       throw new ChangeRefused('certbot is not installed on this server. Install it with "sudo apt install certbot" (Ubuntu/Debian), then try again. VNM does not install software for you.');
@@ -189,11 +227,11 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
     if (bad.length) throw new ChangeRefused(`Let's Encrypt can't verify these names yet: ${bad.map((b) => b.message).join(' ')}`);
     for (const c of checks) if (c.addresses.some((a) => !c.serverAddresses.includes(a))) warnings.push(`DNS: ${c.message}`);
 
-    const planA = planChange(analysis, { kind: 'add-acme-location', websiteId: w.id });
     const a1 = planA.changes.length ? applyPlanInMemory(analysis, planA) : analysis;
     const w1 = a1.model.websites.find((x) => x.enabled && x.name === w.name)!;
     const live = `${config.letsencryptLive}/${certName}`;
     const planB = planChange(a1, { kind: 'enable-https-config', websiteId: w1.id, certificate: `${live}/fullchain.pem`, key: `${live}/privkey.pem`, redirect: input.redirect, acme: true });
+    warnings.push(...planB.warnings);
     const certbot = [
       'certonly', '--webroot', '-w', ACME_WEBROOT, '--cert-name', certName,
       ...domains.flatMap((d) => ['-d', d]),
@@ -208,31 +246,51 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
       { title: 'Certificate', certbot, mkdirs: [{ path: ACME_WEBROOT, mode: '0755' as const }] },
       { title: 'Enable HTTPS', files: planB.changes, expected: planB.expected, expectedFacts: planB.facts, baseHashes: baseHashes(planB.changes) },
     ];
-    summary = `Enable HTTPS for ${w.name} with Let's Encrypt (${domains.join(', ')})${input.redirect ? ', redirect HTTP → HTTPS' : ''}`;
+    summary = `Enable HTTPS for ${w.name} with Let's Encrypt (${domains.join(', ')})${redirectNote}`;
     if (!input.email) warnings.push('No email given: Let\'s Encrypt cannot warn you if renewal ever fails.');
+  } else if (input.method === 'existing') {
+    const path = input.certificatePath ?? '';
+    const known = ((snap.certificates as CertificateInfo[] | undefined) ?? []).find((c) => c.path === path);
+    if (!known) throw new ChangeRefused('That certificate is not among the ones found on this server. Refresh discovery and pick it again.');
+    if (known.state !== 'ok') throw new ChangeRefused(`That certificate can't be used: ${known.error ?? 'it could not be read'}.`);
+    const expiry = expiryOf(known.validTo);
+    if (!expiry || expiry.level === 'expired') throw new ChangeRefused('That certificate has expired.');
+    const key = keyForCertificate(analysis, path);
+    if (!key) throw new ChangeRefused('VNM cannot tell which private key belongs to that certificate (no other site uses it). Upload the certificate and key instead.');
+    const missing = domains.filter((d) => !known.names.some((n) => covers(n, d)));
+    if (missing.length) warnings.push(`The certificate does not cover ${missing.join(', ')} (it is for ${known.names.join(', ')}). Browsers will show an error for those.`);
+    if (expiry.level !== 'valid') warnings.push(`The certificate expires in ${expiry.daysLeft} days.`);
+    if (path.startsWith(config.letsencryptLive.replace(/\/+$/, '') + '/')) warnings.push('This is a Let\'s Encrypt certificate: certbot renews it only for the names it was issued for.');
+    phases = [configPhase(planFor(path, key))];
+    summary = `${title} for ${w.name}: use ${known.subject ?? path} (${known.issuer ?? 'unknown issuer'}, valid until ${known.validTo!.slice(0, 10)})${redirectNote}`;
   } else {
-    if (!input.certificate || !input.privateKey) throw new ChangeRefused('Paste both the certificate and the private key.');
-    const cert = checkCustomCertificate(input.certificate, input.privateKey, domains);
+    let chain = input.certificate;
+    let privateKey = input.privateKey;
+    if (input.method === 'pfx') {
+      if (!input.pfx) throw new ChangeRefused('Choose the .pfx/.p12 file.');
+      ({ chain, key: privateKey } = pfxToPem(input.pfx, input.pfxPassword ?? ''));
+    }
+    if (!chain || !privateKey) throw new ChangeRefused('Paste both the certificate and the private key.');
+    const cert = checkCustomCertificate(chain, privateKey, domains);
     if (cert.errors.length) throw new ChangeRefused(cert.errors.join(' '));
     warnings.push(...cert.warnings);
-    const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+    // A new directory every time, so a replacement never overwrites files a site is using.
+    const stamp = `${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}`;
     const dir = `${config.sslDir}/${certName}/${stamp}`;
-    const planB = planChange(analysis, { kind: 'enable-https-config', websiteId: w.id, certificate: `${dir}/fullchain.pem`, key: `${dir}/privkey.pem`, redirect: input.redirect, acme: false });
     const files: PlannedFile[] = [
       { path: `${dir}/fullchain.pem`, before: null, after: cert.chain, nonConfig: true, mode: '0644' },
       // The key is kept encrypted in VNM's database and never returned by the API.
       { path: `${dir}/privkey.pem`, before: null, after: encrypt(cert.key), encrypted: true, nonConfig: true, mode: '0600' },
-      ...planB.changes,
     ];
-    phases = [{ title: 'Enable HTTPS', files, expected: planB.expected, expectedFacts: planB.facts, baseHashes: baseHashes(files), mkdirs: [{ path: dir, mode: '0700' }] }];
-    summary = `Enable HTTPS for ${w.name} with your certificate (${cert.issuer}, valid until ${cert.validTo.slice(0, 10)})${input.redirect ? ', redirect HTTP → HTTPS' : ''}`;
+    phases = [configPhase(planFor(`${dir}/fullchain.pem`, `${dir}/privkey.pem`), files, [{ path: dir, mode: '0700' }])];
+    summary = `${title} for ${w.name} with your certificate (${cert.issuer}, valid until ${cert.validTo.slice(0, 10)})${redirectNote}`;
   }
 
   const allFiles = phases.flatMap((p) => p.files ?? []);
   return Change.create({
     serverId: server._id,
     snapshotId: snap._id,
-    request: { kind: 'enable-https', websiteId: w.id, method: input.method, redirect: input.redirect },
+    request: { kind: replacing ? 'replace-certificate' : 'enable-https', websiteId: w.id, method: input.method, ...(replacing ? {} : { redirect: input.redirect }) },
     summary,
     diff: unifiedDiff(allFiles),
     warnings,

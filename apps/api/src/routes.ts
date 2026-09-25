@@ -385,20 +385,27 @@ api.post(
   }),
 );
 
-/** FR-902/903: enable HTTPS with Let's Encrypt or the operator's own certificate. Creates a change to preview. */
+/**
+ * FR-902/903/907: enable HTTPS (Let's Encrypt or the operator's own certificate), or replace the
+ * certificate of a site that already has it (PEM, .pfx/.p12, or a certificate already on the server).
+ * Creates a change to preview.
+ */
 api.post(
   '/servers/:id/https',
   h(async (req, res) => {
     const s = await loadServer(String(req.params.id));
-    // Register the key first, so it is redacted even from validation errors.
-    registerSecret(typeof req.body?.privateKey === 'string' ? req.body.privateKey : undefined);
+    // Register secrets first, so they are redacted even from validation errors.
+    for (const k of ['privateKey', 'pfx', 'pfxPassword']) registerSecret(typeof req.body?.[k] === 'string' ? req.body[k] : undefined);
     const body = z
       .object({
         websiteId: z.string().max(100),
-        method: z.enum(['letsencrypt', 'custom']),
+        method: z.enum(['letsencrypt', 'custom', 'pfx', 'existing']),
         email: z.string().trim().max(254).optional(),
         certificate: z.string().max(100_000).optional(),
         privateKey: z.string().max(20_000).optional(),
+        pfx: z.string().max(140_000).regex(/^[A-Za-z0-9+/=\s]*$/, 'The .pfx file must be sent as base64.').optional(),
+        pfxPassword: z.string().max(1_000).optional(),
+        certificatePath: z.string().max(4096).optional(),
         redirect: z.boolean().default(true),
       })
       .parse(req.body);

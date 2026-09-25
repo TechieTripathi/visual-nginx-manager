@@ -6,7 +6,7 @@
 import { applyPlanInMemory, ChangeRefused, checkIntent, noChange, planCreateReverseProxy, planRemoveRoute, planSetProxyTarget, planWebsiteFile, type Analysis, type ChangePlan, type ChangeRequest } from './changes.js';
 import { semanticDiff, type DiffEntry } from './diff.js';
 import { factsDiff, within, type FactChange } from './facts.js';
-import { planAcmeLocation, planHttpsConfig } from './https.js';
+import { checkHttpsConfig, checkReplaceCertificate, planAcmeLocation, planHttpsConfig, planReplaceCertificate, sameWebsite, websiteScopeKeys } from './https.js';
 import { impactOf } from './impact.js';
 import type { NginxModel } from './model.js';
 import { assessRisk, needsConfirmation, type RiskLevel } from './risk.js';
@@ -84,7 +84,15 @@ const registry: Registry = {
     risk: 'medium',
     riskReason: 'Changes how the website is served (ports 80/443 and the certificate).',
     plan: planHttpsConfig,
-    check: legacyCheck,
+    check: ({ req, before, after }) => checkHttpsConfig(req, before, after),
+    allowed: ({ before, after, req }) => [...serverKeysOf(before.model, req.websiteId), ...websiteScopeKeys(after.model, sameWebsite(before.model, after.model, req.websiteId))],
+  },
+  'replace-certificate': {
+    risk: 'medium',
+    riskReason: 'Visitors get the new certificate; if it does not match the domain, browsers show a security error.',
+    plan: planReplaceCertificate,
+    check: ({ req, before, after, facts }) => checkReplaceCertificate(req, before, after, facts),
+    allowed: ({ before, req }) => serverKeysOf(before.model, req.websiteId),
   },
 };
 

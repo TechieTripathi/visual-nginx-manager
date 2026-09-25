@@ -207,3 +207,95 @@ describe('enable HTTPS', () => {
     expect(() => planChange(done, { kind: 'add-acme-location', websiteId: id(done, 'api.lab.test') })).toThrow(/already has HTTPS/);
   });
 });
+
+describe('HTTPS for sites with several blocks or other ports', () => {
+  const conf = (site: string, http = '') =>
+    analyze({
+      mainPath: '/etc/nginx/nginx.conf',
+      files: [
+        { path: '/etc/nginx/nginx.conf', text: `events {}\nhttp {\n${http}    include /etc/nginx/conf.d/*.conf;\n}\n` },
+        { path: '/etc/nginx/conf.d/site.conf', text: site },
+        { path: '/etc/nginx/snippets/ssl.conf', text: 'ssl_certificate /etc/ssl/shared.crt;\nssl_certificate_key /etc/ssl/shared.key;\n' },
+      ],
+    });
+  const site = (a: ReturnType<typeof conf>, name = 'shop.example.com') => a.model.websites.find((w) => w.name === name && w.enabled)!.id;
+  const CERT = { certificate: '/etc/ssl/vnm/new/fullchain.pem', key: '/etc/ssl/vnm/new/privkey.pem' };
+
+  it('enables HTTPS on every HTTP block of the website, each with its own redirect block', () => {
+    const a = conf(
+      'server {\n    listen 80;\n    server_name shop.example.com;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n' +
+        'server {\n    listen 80;\n    server_name www.shop.example.com;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n',
+    );
+    const ws = a.model.websites.filter((w) => w.enabled);
+    // Grouped as one website when the names belong together; otherwise planned per website.
+    for (const w of ws) {
+      const p = planChange(a, { kind: 'enable-https-config', websiteId: w.id, ...CERT, redirect: true, acme: false });
+      const after = applyPlanInMemory(a, p);
+      const now = after.model.websites.find((x) => x.name === w.name)!;
+      expect(now).toMatchObject({ https: true, httpToHttps: true });
+      expect(after.model.servers.filter((s) => now.serverIds.includes(s.id) && s.listen.some((l) => l.ssl)).length).toBe(w.serverIds.length);
+    }
+  });
+
+  it('moves a non-80 port to 443 and redirects the old port', () => {
+    const a = conf('server {\n    listen 10.0.0.5:8080;\n    server_name shop.example.com;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n');
+    const p = planChange(a, { kind: 'enable-https-config', websiteId: site(a), ...CERT, redirect: true, acme: true });
+    const text = p.changes[0]!.after;
+    expect(text).toContain('    listen 10.0.0.5:443 ssl;\n    ssl_certificate /etc/ssl/vnm/new/fullchain.pem;');
+    expect(text).toContain('server {\n    listen 10.0.0.5:8080;\n    server_name shop.example.com;\n    location / {\n        return 301');
+    expect(text).not.toContain('acme-challenge'); // Let's Encrypt never checks port 8080
+    expect(p.warnings.join(' ')).toContain('port 8080 will redirect');
+    expect(() => planChange(a, { kind: 'add-acme-location', websiteId: site(a) })).toThrow(/Let's Encrypt checks domains on port 80/);
+  });
+
+  it('refuses two blocks that would answer the same name on 443, and half-HTTPS sites', () => {
+    const dup = conf(
+      'server {\n    listen 80;\n    server_name shop.example.com;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n' +
+        'server {\n    listen 8080;\n    server_name shop.example.com;\n    location / { proxy_pass http://127.0.0.1:3001; }\n}\n',
+    );
+    expect(() => planChange(dup, { kind: 'enable-https-config', websiteId: site(dup), ...CERT, redirect: true, acme: false })).toThrow(/both answer shop.example.com on port 443/);
+    const half = conf(
+      'server {\n    listen 80;\n    server_name shop.example.com;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n' +
+        'server {\n    listen 8443 ssl;\n    server_name shop.example.com;\n    ssl_certificate /etc/ssl/a.crt;\n    ssl_certificate_key /etc/ssl/a.key;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n',
+    );
+    expect(() => planChange(half, { kind: 'enable-https-config', websiteId: site(half), ...CERT, redirect: true, acme: false })).toThrow(/already partly HTTPS/);
+  });
+
+  describe('replace certificate', () => {
+    const https = (certLines: string) =>
+      'server {\n    listen 80;\n    server_name shop.example.com;\n    return 301 https://$host$request_uri;\n}\n' +
+      `server {\n    listen 443 ssl;\n    server_name shop.example.com;\n${certLines}    location / { proxy_pass http://127.0.0.1:3000; }\n}\n`;
+
+    it('changes only the certificate arguments and keeps comments', () => {
+      const a = conf(https('    ssl_certificate /etc/letsencrypt/live/shop.example.com/fullchain.pem; # managed by Certbot\n    ssl_certificate_key /etc/letsencrypt/live/shop.example.com/privkey.pem; # managed by Certbot\n'));
+      const p = planChange(a, { kind: 'replace-certificate', websiteId: site(a), ...CERT });
+      const c = p.changes[0]!;
+      expect(c.after).toBe(
+        c.before!.replace('/etc/letsencrypt/live/shop.example.com/fullchain.pem', CERT.certificate).replace('/etc/letsencrypt/live/shop.example.com/privkey.pem', CERT.key),
+      );
+      expect(p.facts!.every((f) => f.name === 'ssl_certificate' || f.name === 'ssl_certificate_key')).toBe(true);
+      expect(p.warnings.join(' ')).toContain('certbot will keep renewing it');
+      expect(p.risk!.level).toBe('medium');
+      expect(() => planChange(applyPlanInMemory(a, p), { kind: 'replace-certificate', websiteId: site(applyPlanInMemory(a, p)), ...CERT })).toThrow(/already uses this certificate/);
+    });
+
+    it('overrides an inherited certificate on this site only', () => {
+      const other = 'server {\n    listen 443 ssl;\n    server_name other.example.com;\n    location / { proxy_pass http://127.0.0.1:4000; }\n}\n';
+      const a = conf(https('') + other, '    ssl_certificate /etc/ssl/wild.crt;\n    ssl_certificate_key /etc/ssl/wild.key;\n');
+      const p = planChange(a, { kind: 'replace-certificate', websiteId: site(a), ...CERT });
+      const after = applyPlanInMemory(a, p);
+      const shop = after.model.servers.find((s) => s.domains.includes('shop.example.com') && s.listen.some((l) => l.ssl))!;
+      const oth = after.model.servers.find((s) => s.domains.includes('other.example.com'))!;
+      expect(shop.ssl).toMatchObject({ certificate: CERT.certificate, key: CERT.key, inherited: false });
+      expect(oth.ssl).toMatchObject({ certificate: '/etc/ssl/wild.crt', inherited: true });
+    });
+
+    it('refuses a certificate set in a shared snippet, unsafe paths, and HTTP-only sites', () => {
+      const a = conf(https('    include /etc/nginx/snippets/ssl.conf;\n'));
+      expect(() => planChange(a, { kind: 'replace-certificate', websiteId: site(a), ...CERT })).toThrow(/shared file \/etc\/nginx\/snippets\/ssl.conf/);
+      expect(() => planChange(a, { kind: 'replace-certificate', websiteId: site(a), certificate: '/x;y', key: CERT.key })).toThrow(/Unsafe certificate path/);
+      const plain = conf('server {\n    listen 80;\n    server_name shop.example.com;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n');
+      expect(() => planChange(plain, { kind: 'replace-certificate', websiteId: site(plain), ...CERT })).toThrow(/does not use HTTPS yet/);
+    });
+  });
+});

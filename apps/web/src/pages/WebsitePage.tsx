@@ -35,7 +35,8 @@ export function WebsitePage() {
 
   const servers = model.servers.filter((s) => w.serverIds.includes(s.id));
   const plan = (request: ChangeRequest) => () => api.post<ChangeInfo>(`/servers/${id}/changes`, request);
-  const canHttps = w.enabled && !w.https && !w.isDefault;
+  const canHttps = w.enabled && !w.isDefault;
+  const currentCert = servers.find((s) => s.listen.some((l) => l.ssl) && s.ssl.certificate)?.ssl.certificate;
 
   return (
     <WorkTargetProvider value={{ server: { id, name: server.name, host: server.host }, website: { name: w.name } }}>
@@ -51,9 +52,9 @@ export function WebsitePage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {canHttps && (
-            <Button onClick={() => setHttps(true)} disabled={!snap.canWrite} title={snap.canWrite ? '' : 'Read-only connection'}>
+            <Button variant={w.https ? 'outline' : 'default'} onClick={() => setHttps(true)} disabled={!snap.canWrite} title={snap.canWrite ? '' : 'Read-only connection'}>
               <LockIcon aria-hidden />
-              Enable HTTPS
+              {w.https ? 'Replace certificate' : 'Enable HTTPS'}
             </Button>
           )}
           {w.enabled ? (
@@ -169,8 +170,17 @@ export function WebsitePage() {
       ))}
 
       {https && (
-        <Modal title={`Enable HTTPS — ${w.name}`} onClose={() => setHttps(false)} wide>
-          <HttpsForm serverId={id} websiteId={w.id} domains={w.domains.filter((d) => d !== '_')} canWrite={snap.canWrite} onClose={() => setHttps(false)} />
+        <Modal title={`${w.https ? 'Replace certificate' : 'Enable HTTPS'} — ${w.name}`} onClose={() => setHttps(false)} wide>
+          <HttpsForm
+            serverId={id}
+            websiteId={w.id}
+            domains={w.domains.filter((d) => d !== '_')}
+            canWrite={snap.canWrite}
+            onClose={() => setHttps(false)}
+            replacing={w.https}
+            certificates={snap.certificates}
+            current={currentCert}
+          />
         </Modal>
       )}
 

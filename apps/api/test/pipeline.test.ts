@@ -226,3 +226,84 @@ describe('pipeline: HTTPS', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 });
+
+describe('pipeline: replace certificate / existing / .pfx', () => {
+  /** A self-signed certificate (and key) for `names`, optionally bundled as a password-protected .pfx. */
+  const makeCert = (names: string[], password?: string) => {
+    const tmp = mkdtempSync(join(tmpdir(), 'vnmcert'));
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', `${tmp}/k`, '-out', `${tmp}/c`, '-days', '60', '-subj', `/CN=${names[0]}`, '-addext', `subjectAltName=${names.map((n) => `DNS:${n}`).join(',')}`], { stdio: 'ignore' });
+    if (password) execFileSync('openssl', ['pkcs12', '-export', '-in', `${tmp}/c`, '-inkey', `${tmp}/k`, '-out', `${tmp}/p.pfx`, '-passout', `pass:${password}`], { stdio: 'ignore' });
+    const out = { certificate: readFileSync(`${tmp}/c`, 'utf8'), privateKey: readFileSync(`${tmp}/k`, 'utf8'), pfx: password ? readFileSync(`${tmp}/p.pfx`).toString('base64') : undefined };
+    rmSync(tmp, { recursive: true, force: true });
+    return out;
+  };
+  const certPaths = () => {
+    const conf = readFileSync(API(), 'utf8');
+    return { cert: /ssl_certificate ([^;]+);/.exec(conf)![1]!, key: /ssl_certificate_key ([^;]+);/.exec(conf)![1]! };
+  };
+  /** api.lab.test with HTTPS from an uploaded certificate, rediscovered. */
+  const withHttps = async () => {
+    mkdirSync(sslDir, { recursive: true });
+    const d = await apply(await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...makeCert(['api.lab.test']), redirect: true }));
+    expect(d.status, d.error ?? '').toBe('applied');
+    await discover();
+    return certPaths();
+  };
+
+  it('replaces the certificate of an HTTPS site: new files, config switched, old files kept', async () => {
+    const old = await withHttps();
+    const conf = readFileSync(API(), 'utf8');
+    const c = await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...makeCert(['api.lab.test']), redirect: true });
+    expect(c.request).toMatchObject({ kind: 'replace-certificate' });
+    expect(c.summary).toContain('Replace certificate for api.lab.test');
+    expect(((c.phases as { expectedFacts: { name: string }[] }[])[0]!.expectedFacts).every((f) => f.name.startsWith('ssl_certificate'))).toBe(true);
+    const d = await apply(c);
+    expect(d.status, d.error ?? '').toBe('applied');
+    const now = certPaths();
+    expect(now.cert).not.toBe(old.cert);
+    expect(readFileSync(API(), 'utf8')).toBe(conf.replace(old.cert, now.cert).replace(old.key, now.key));
+    expect(statSync(now.key).mode & 0o777).toBe(0o600);
+    expect(statSync(now.cert).mode & 0o777).toBe(0o644);
+    expect(existsSync(old.cert) && existsSync(old.key)).toBe(true);
+    await expect(createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'letsencrypt', redirect: true })).rejects.toThrow(/already has HTTPS/);
+  });
+
+  it('never reloads when nginx -t rejects the new certificate, and puts the config back', async () => {
+    await withHttps();
+    const conf = readFileSync(API(), 'utf8');
+    const c = await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...makeCert(['api.lab.test']), redirect: true });
+    writeFileSync(state('fail-test'), (c.files as { path: string }[])[0]!.path);
+    const reloadsBefore = reloads().length;
+    const d = await apply(c);
+    expect(d.status).toBe('rolled-back');
+    expect(d.error).toContain('nginx -t failed');
+    expect(readFileSync(API(), 'utf8')).toBe(conf);
+    expect(reloads().length).toBe(reloadsBefore);
+  });
+
+  it('uses a certificate already on the server, with the key taken from the configuration', async () => {
+    const old = await withHttps();
+    const c = await createHttpsChange(server as never, { websiteId: (await site('app.lab.test')).id, method: 'existing', certificatePath: old.cert, redirect: false });
+    expect(c.warnings.join(' ')).toContain('does not cover app.lab.test');
+    expect(c.files).toHaveLength(1); // only the config: nothing is uploaded
+    const d = await apply(c);
+    expect(d.status, d.error ?? '').toBe('applied');
+    const app = readFileSync(siteFile('app.lab.test.conf'), 'utf8');
+    expect(app).toContain(`ssl_certificate ${old.cert};`);
+    expect(app).toContain(`ssl_certificate_key ${old.key};`);
+    await expect(createHttpsChange(server as never, { websiteId: (await site('static.lab.test')).id, method: 'existing', certificatePath: '/etc/shadow', redirect: false })).rejects.toThrow(/not among the ones found/);
+  });
+
+  it('accepts a password-protected .pfx; a wrong password is refused and nothing is kept', async () => {
+    await withHttps();
+    const bundle = makeCert(['api.lab.test'], 'pa ss;word');
+    await expect(createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'pfx', pfx: bundle.pfx!, pfxPassword: 'nope', redirect: true })).rejects.toThrow(/password is wrong/);
+    const c = await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'pfx', pfx: bundle.pfx!, pfxPassword: 'pa ss;word', redirect: true });
+    const raw = JSON.stringify(await mongoose.connection.db!.collection('changes').findOne({ _id: c._id }));
+    expect(raw).not.toContain('pa ss;word');
+    expect(raw).not.toContain(bundle.privateKey.split('\n')[1]!);
+    const d = await apply(c);
+    expect(d.status, d.error ?? '').toBe('applied');
+    expect(readFileSync(certPaths().cert, 'utf8').trim()).toBe(bundle.certificate.trim());
+  });
+});
