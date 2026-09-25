@@ -7,7 +7,7 @@ import type { ENode } from './config.js';
 import { applyEdits, ChangeRefused, type Analysis, type ChangePlan, type Edit, type FileChange } from './changes.js';
 import { EditSet } from './edits.js';
 import { within, type FactChange } from './facts.js';
-import type { Listen, NginxModel, ServerBlock, Website } from './model.js';
+import { certbotRedirect, type Listen, type NginxModel, type ServerBlock, type Website } from './model.js';
 import { lineIndent, newlineOf } from './parse.js';
 
 /** Shared webroot for Let's Encrypt HTTP-01 challenges, for every website (static or proxied). */
@@ -117,6 +117,12 @@ function acmeBlock(ind: string, unit: string, nl: string): string {
 const hasAcme = (s: ServerBlock) => s.routes.some((r) => r.path === ACME_PATH);
 const onPort80 = (s: ServerBlock) => s.listen.some((l) => (l.port ?? 80) === 80);
 
+/** `if ($host = x) { return 30x https://$host$request_uri; }`: a redirect to the same name over HTTPS. */
+function sameHostHttps(n: ENode): boolean {
+  const r = certbotRedirect(n);
+  return !!r && /^https:\/\/\$host(:443)?\$request_uri$/.test(r.url);
+}
+
 /** Enabled blocks of the website with a plain-HTTP listen on port 80 (where Let's Encrypt checks). */
 function port80Blocks(a: Analysis, website: Website): Block[] {
   return a.model.servers
@@ -138,12 +144,33 @@ export function planAcmeLocation(a: Analysis, websiteId: string): ChangePlan | n
     throw new ChangeRefused(`${site.website.name} listens on port ${ports}, but Let's Encrypt checks domains on port 80. Use your own certificate instead.`);
   }
   const edits = new FileEdits();
+  const tlsDone = new Set<string>();
   for (const b of targets) {
     const serverReturn = b.node.children.find((c) => c.d.name === 'return' && c.d.block === undefined);
     if (serverReturn && serverReturn.file !== b.file) throw new ChangeRefused(`The port-80 block of ${site.website.name} redirects from the shared file ${serverReturn.file}; VNM won't change it.`);
-    const hasIf = b.node.children.some((c) => c.d.name === 'if' && c.d.block !== undefined);
-    if (hasIf || (b.server.type === 'redirect' && !serverReturn && !b.server.routes.some((r) => r.path === '/' && r.redirect))) {
-      throw new ChangeRefused(`The port-80 block of ${site.website.name} redirects with an "if" rule (Certbot style), which VNM does not edit. For a certbot certificate, use Renew instead.`);
+    const ifs = b.node.children.filter((c) => c.d.name === 'if' && c.d.block !== undefined);
+    if (ifs.length) {
+      // Certbot's redirect block (`if ($host = …) { return 301 https://$host$request_uri; }`) is left as
+      // it is: Let's Encrypt follows the redirect to HTTPS, so the challenge is served by the HTTPS blocks.
+      if (!ifs.every((c) => sameHostHttps(c))) {
+        throw new ChangeRefused(`The port-80 block of ${site.website.name} has "if" rules VNM does not understand, so it can't tell whether Let's Encrypt's check would get through. Change it by hand first.`);
+      }
+      const tls = site.https.filter((t) => t.server.domains.some((d) => b.server.domains.includes(d)));
+      if (!tls.length) throw new ChangeRefused(`The port-80 block of ${site.website.name} redirects to HTTPS, but no HTTPS block serves those names.`);
+      for (const t of tls) {
+        if (tlsDone.has(t.server.id)) continue;
+        tlsDone.add(t.server.id);
+        if (hasAcme(t.server)) continue;
+        if (t.node.children.some((c) => (c.d.name === 'return' && c.d.block === undefined) || (c.d.name === 'if' && c.d.block !== undefined))) {
+          throw new ChangeRefused(`The HTTPS block of ${site.website.name} redirects or uses "if" rules at server level, so it can't serve Let's Encrypt's check. Change it by hand first.`);
+        }
+        const { at, prefix } = beforeClose(t, t.node.d.blockClose!);
+        edits.add(t, { start: at, end: at, text: `${prefix}${acmeBlock(t.childIndent, unitOf(t), t.nl)}` });
+      }
+      continue;
+    }
+    if (b.server.type === 'redirect' && !serverReturn && !b.server.routes.some((r) => r.path === '/' && r.redirect)) {
+      throw new ChangeRefused(`The port-80 block of ${site.website.name} redirects in a way VNM does not recognise, so it can't add Let's Encrypt's challenge location there. Change it by hand first.`);
     }
     if (serverReturn && b.server.routes.some((r) => r.path !== ACME_PATH)) {
       throw new ChangeRefused(`The port-80 block of ${site.website.name} has a server-level "return" and other locations; VNM won't reorder it.`);
@@ -173,7 +200,15 @@ export function checkAcmeLocation(websiteId: string, before: Analysis, after: An
   const route = (r: ServerBlock['routes'][number]) => `${r.match} ${r.path} ${r.target?.raw ?? r.root ?? r.redirect?.url ?? r.type}`;
   for (const b of port80Blocks(before, w)) {
     const s = after.model.servers.find((x) => x.enabled && x.scopeKey === b.server.scopeKey);
-    if (!s || !hasAcme(s)) fail('a port-80 block would not serve the challenge files');
+    if (!s) fail('a port-80 block would disappear');
+    if (b.node.children.some((c) => c.d.name === 'if' && c.d.block !== undefined)) {
+      // Certbot-style redirect: unchanged, and the HTTPS blocks for its names serve the challenge.
+      if (s!.routes.map(route).join('|') !== b.server.routes.map(route).join('|') || s!.httpsRedirect !== b.server.httpsRedirect) fail('the port-80 redirect block would change');
+      const tls = after.model.servers.filter((x) => x.enabled && now!.serverIds.includes(x.id) && x.listen.some((l) => l.ssl) && x.domains.some((d) => b.server.domains.includes(d)));
+      if (!tls.length || tls.some((x) => !hasAcme(x))) fail('the HTTPS blocks would not serve the challenge files');
+      continue;
+    }
+    if (!hasAcme(s!)) fail('a port-80 block would not serve the challenge files');
     const keep = b.server.routes.map(route);
     const nowRoutes = s!.routes.map(route);
     if (keep.some((r) => !nowRoutes.includes(r))) fail('adding the challenge location would change existing routes');

@@ -451,4 +451,29 @@ describe('pipeline: replace certificate / existing / .pfx', () => {
     expect(d2.status, d2.error ?? '').toBe('applied');
     expect(readFileSync(siteFile('app.lab.test.conf'), 'utf8')).toContain(`ssl_certificate_key ${first.key};`);
   });
+
+  it('Renew now on a site certbot set up itself (if-redirect on port 80): the redirect block is untouched', async () => {
+    // What `certbot --nginx` leaves behind, with a certificate in certbot's live folder.
+    const live = join(config.letsencryptLive, 'api.lab.test');
+    mkdirSync(live, { recursive: true });
+    const le = makeCert(['api.lab.test']);
+    writeFileSync(join(live, 'fullchain.pem'), le.certificate);
+    writeFileSync(join(live, 'privkey.pem'), le.privateKey);
+    const redirectBlock =
+      'server {\n    if ($host = api.lab.test) {\n        return 301 https://$host$request_uri;\n    } # managed by Certbot\n\n    listen 80;\n    server_name api.lab.test;\n    return 404; # managed by Certbot\n}\n';
+    writeFileSync(
+      API(),
+      `server {\n    server_name api.lab.test;\n    location / {\n        proxy_pass http://127.0.0.1:3000;\n    }\n\n    listen 443 ssl; # managed by Certbot\n    ssl_certificate ${live}/fullchain.pem; # managed by Certbot\n    ssl_certificate_key ${live}/privkey.pem; # managed by Certbot\n}\n${redirectBlock}`,
+    );
+    await discover();
+    const c = await createRenewChange(server as never, join(live, 'fullchain.pem'));
+    expect((c.phases as { title: string }[]).map((p) => p.title)).toEqual(['Challenge location', 'Certificate', 'Activate']);
+    const d = await apply(c);
+    expect(d.status, d.error ?? '').toBe('applied');
+    const conf = readFileSync(API(), 'utf8');
+    expect(conf.endsWith(redirectBlock)).toBe(true); // certbot's block, byte for byte
+    expect(conf).toContain('    location ^~ /.well-known/acme-challenge/ {\n        root /var/www/vnm-acme;\n    }\n}\nserver {\n    if ($host');
+    expect(readFileSync(state('certbot-args'), 'utf8')).toContain('--force-renewal');
+    expect((d.steps as { step: string; detail: string }[]).find((x) => x.step.includes('certificate Nginx serves'))?.detail).toBe('api.lab.test: new certificate');
+  });
 });

@@ -256,7 +256,7 @@ const SAFE_FAMILIES =
 const isKnown = (name: string) => KNOWN.has(name) || SAFE_FAMILIES.test(name);
 
 /** Certbot's HTTP → HTTPS redirect: `if ($host = example.com) { return 301 https://$host$request_uri; }` */
-function certbotRedirect(n: ENode): { code: number; url: string } | undefined {
+export function certbotRedirect(n: ENode): { code: number; url: string } | undefined {
   if (n.d.name !== 'if' || !/^\(\$host = [^\s()]+\)$/.test(n.d.args.join(' '))) return undefined;
   const only = n.children.length === 1 ? n.children[0] : undefined;
   const r = only?.d.name === 'return' ? parseReturn(only) : undefined;

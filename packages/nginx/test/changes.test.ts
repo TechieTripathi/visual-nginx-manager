@@ -279,7 +279,18 @@ describe('HTTPS for sites with several blocks or other ports', () => {
       'server {\n    if ($host = shop.example.com) {\n        return 301 https://$host$request_uri;\n    } # managed by Certbot\n    listen 80;\n    server_name shop.example.com;\n    return 404; # managed by Certbot\n}\n' +
         'server {\n    listen 443 ssl;\n    server_name shop.example.com;\n    ssl_certificate /etc/ssl/a.crt;\n    ssl_certificate_key /etc/ssl/a.key;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n',
     );
-    expect(() => planChange(certbot, { kind: 'add-acme-location', websiteId: site(certbot) })).toThrow(/Certbot style.*use Renew/);
+    // Certbot's own redirect block is left byte-for-byte; the HTTPS block serves the challenge (Let's Encrypt follows the redirect).
+    const cp = planChange(certbot, { kind: 'add-acme-location', websiteId: site(certbot) });
+    const text = cp.changes[0]!.after;
+    expect(text.startsWith('server {\n    if ($host = shop.example.com) {\n        return 301 https://$host$request_uri;\n    } # managed by Certbot\n    listen 80;\n    server_name shop.example.com;\n    return 404; # managed by Certbot\n}\n')).toBe(true);
+    expect(text).toContain('    location / { proxy_pass http://127.0.0.1:3000; }\n    location ^~ /.well-known/acme-challenge/ {\n        root /var/www/vnm-acme;\n    }\n}\n');
+    expect(cp.facts!.every((f) => f.key.includes('|443]') && f.key.includes('acme-challenge'))).toBe(true);
+    // Unknown "if" rules are still refused.
+    const odd = conf(
+      'server {\n    listen 80;\n    server_name shop.example.com;\n    if ($http_user_agent ~ bot) {\n        return 403;\n    }\n    location / { return 301 https://$host$request_uri; }\n}\n' +
+        'server {\n    listen 443 ssl;\n    server_name shop.example.com;\n    ssl_certificate /etc/ssl/a.crt;\n    ssl_certificate_key /etc/ssl/a.key;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n',
+    );
+    expect(() => planChange(odd, { kind: 'add-acme-location', websiteId: site(odd) })).toThrow(/"if" rules VNM does not understand|read-only/);
     const noPort80 = conf('server {\n    listen 443 ssl;\n    server_name shop.example.com;\n    ssl_certificate /etc/ssl/a.crt;\n    ssl_certificate_key /etc/ssl/a.key;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n');
     expect(() => planChange(noPort80, { kind: 'add-acme-location', websiteId: site(noPort80) })).toThrow(/checks domains on port 80/);
   });

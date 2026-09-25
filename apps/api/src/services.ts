@@ -501,6 +501,7 @@ export async function createRenewChange(server: ServerDoc, certificatePath: stri
   const byPath = new Map<string, PlannedFile>();
   for (const f of acmeFiles) byPath.set(f.path, byPath.has(f.path) ? { ...f, before: byPath.get(f.path)!.before } : f);
   const files = [...byPath.values()];
+  warnings.push("certbot's automatic renewals of this certificate will use the same method from now on (challenge files from the challenge location, which stays in place), instead of editing the Nginx configuration.");
   const days = cert.expiry?.daysLeft ?? 0;
   if (days > 30) warnings.push(`The certificate is still valid for ${days} days and certbot would renew it automatically at 30 days. Renewing now counts against Let's Encrypt's limit of 5 renewals per week for the same names.`);
   const phases: Phase[] = [
