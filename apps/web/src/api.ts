@@ -111,6 +111,35 @@ export interface CertificateView {
   websites: { id: string; name: string; uncovered: string[] }[];
   error?: string;
   expiry: { daysLeft: number; level: ExpiryLevel } | null;
+  /** Where it came from, and so how VNM treats it. */
+  source?: CertificateSource;
+}
+
+export interface CertificateSource {
+  kind: 'letsencrypt' | 'vnm' | 'server' | 'external';
+  label: string;
+  external: boolean;
+  autoRenew: boolean | null;
+  renewalNote: string;
+}
+
+export type HttpsOption = { ok: true } | { ok: false; reason: string };
+
+/** GET /servers/:id/websites/:wid/https — what a website's HTTPS looks like and what can be done. */
+export interface HttpsAnalysisInfo {
+  websiteId: string;
+  name: string;
+  domains: string[];
+  mode: 'enable' | 'replace';
+  https: boolean;
+  httpToHttps: boolean;
+  blocks: { serverId: string; file: string; line: number; domains: string[]; listen: string[]; tls: boolean; redirectOnly: boolean; redirectsToHttps: boolean; certificate?: string; certificateFrom?: 'block' | 'http' | 'shared-file'; sharedFile?: string; certbot: boolean }[];
+  detected: string[];
+  current: (Partial<CertificateView> & { path: string })[];
+  sharedWith: string[];
+  affected: { serverBlocks: number; certificates: number };
+  options: { letsencrypt: HttpsOption; upload: HttpsOption; existing: HttpsOption };
+  external: { label: string; note: string } | null;
 }
 
 export interface LogSourceInfo extends LogSource {

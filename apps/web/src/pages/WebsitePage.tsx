@@ -5,7 +5,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { api, type ChangeInfo, type ChangeRequest, type Route } from '../api';
 import { ActionButton } from '../components/ActionButton';
-import { HttpsForm } from '../components/HttpsForm';
+import { CertificateBadge } from '../components/CertificateBadge';
+import { ManageCertificate } from '../components/ManageCertificate';
 import { TargetChange } from '../components/TargetForm';
 import { WorkTargetProvider } from '../components/WorkTarget';
 import { Modal, Notice, Panel, levelLabel, levelTone } from '../components/app';
@@ -37,6 +38,7 @@ export function WebsitePage() {
   const plan = (request: ChangeRequest) => () => api.post<ChangeInfo>(`/servers/${id}/changes`, request);
   const canHttps = w.enabled && !w.isDefault;
   const currentCert = servers.find((s) => s.listen.some((l) => l.ssl) && s.ssl.certificate)?.ssl.certificate;
+  const certInfo = snap.certificates.find((c) => c.path === currentCert);
 
   return (
     <WorkTargetProvider value={{ server: { id, name: server.name, host: server.host }, website: { name: w.name } }}>
@@ -54,7 +56,7 @@ export function WebsitePage() {
           {canHttps && (
             <Button variant={w.https ? 'outline' : 'default'} onClick={() => setHttps(true)} disabled={!snap.canWrite} title={snap.canWrite ? '' : 'Read-only connection'}>
               <LockIcon aria-hidden />
-              {w.https ? 'Replace certificate' : 'Enable HTTPS'}
+              {w.https ? 'Manage certificate' : 'Enable HTTPS'}
             </Button>
           )}
           {w.enabled ? (
@@ -73,6 +75,12 @@ export function WebsitePage() {
           <Badge variant={w.enabled ? 'success' : 'muted'}>{w.enabled ? 'Enabled' : 'Disabled'}</Badge>
           <Badge variant={w.https ? 'success' : 'muted'}>HTTPS: {w.https ? 'on' : 'off'}</Badge>
           {w.https && <Badge variant={w.httpToHttps ? 'success' : 'warning'}>HTTP → HTTPS: {w.httpToHttps ? 'on' : 'off'}</Badge>}
+          {w.https && certInfo && (
+            <span className="inline-flex items-center gap-1.5">
+              <span>Certificate{certInfo.source ? `: ${certInfo.source.label}` : ''}</span>
+              <CertificateBadge cert={certInfo} />
+            </span>
+          )}
           <Badge variant={levelTone[w.managementLevel]}>{levelLabel[w.managementLevel]}</Badge>
           <span className="font-mono text-xs">{(w.sourceFiles ?? []).join(', ')}</span>
         </div>
@@ -170,17 +178,8 @@ export function WebsitePage() {
       ))}
 
       {https && (
-        <Modal title={`${w.https ? 'Replace certificate' : 'Enable HTTPS'} — ${w.name}`} onClose={() => setHttps(false)} wide>
-          <HttpsForm
-            serverId={id}
-            websiteId={w.id}
-            domains={w.domains.filter((d) => d !== '_')}
-            canWrite={snap.canWrite}
-            onClose={() => setHttps(false)}
-            replacing={w.https}
-            certificates={snap.certificates}
-            current={currentCert}
-          />
+        <Modal title={`${w.https ? 'Manage certificate' : 'Enable HTTPS'} — ${w.name}`} onClose={() => setHttps(false)} wide>
+          <ManageCertificate serverId={id} websiteId={w.id} snapshotId={snap.id} canWrite={snap.canWrite} certificates={snap.certificates} onClose={() => setHttps(false)} />
         </Modal>
       )}
 

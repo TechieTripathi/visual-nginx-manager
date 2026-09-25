@@ -157,3 +157,56 @@ export function certificateInfo(path: string, pem: string | null, websites: { id
     return { ...base, state: 'invalid', error: `The certificate could not be read: ${(e as Error).message}` };
   }
 }
+
+export type CertificateSourceKind = 'letsencrypt' | 'vnm' | 'server' | 'external';
+
+/** Where a certificate came from, and so how VNM treats it (certificate spec §13/§14). */
+export interface CertificateSource {
+  kind: CertificateSourceKind;
+  /** e.g. "Let's Encrypt (certbot)", "Uploaded with VNM", "acme.sh", "CloudPanel". */
+  label: string;
+  /** Another tool renews or rewrites it: VNM inspects only, and replacing needs explicit consent. */
+  external: boolean;
+  /** Whether something renews it automatically (null = unknown). */
+  autoRenew: boolean | null;
+  /** What renewing means for this source, shown to the user. */
+  renewalNote: string;
+}
+
+/** Path conventions of tools that manage certificates themselves. */
+const EXTERNAL_PATHS: [RegExp, string][] = [
+  [/\/\.acme\.sh\//, 'acme.sh'],
+  [/^\/etc\/nginx\/ssl-certificates\//, 'CloudPanel'],
+  [/^\/(usr\/local|opt)\/psa\//, 'Plesk'],
+  [/^\/www\/server\/panel\//, 'aaPanel'],
+  [/^\/var\/cpanel\//, 'cPanel'],
+  [/^\/usr\/local\/directadmin\//, 'DirectAdmin'],
+  [/^\/home\/[^/]+\/conf\/web\//, 'Hestia/Vesta'],
+  [/^\/var\/lib\/caddy\//, 'Caddy'],
+  [/^\/etc\/ssl\/virtualmin\//, 'Virtualmin'],
+];
+
+export function certificateSource(
+  c: Pick<CertificateInfo, 'path' | 'renewal'>,
+  opts: { sslDir: string; letsencryptLive: string; environment?: { canModify: boolean; name?: string; manager?: string } | null },
+): CertificateSource {
+  const under = (dir: string) => c.path.startsWith(dir.replace(/\/+$/, '') + '/');
+  if (opts.environment && !opts.environment.canModify) {
+    const who = opts.environment.name ?? (opts.environment.manager === 'docker' ? 'Docker' : 'another tool');
+    return { kind: 'external', label: `Managed by ${who}`, external: true, autoRenew: null, renewalNote: `${who} manages this server's Nginx; renew the certificate there.` };
+  }
+  const tool = EXTERNAL_PATHS.find(([re]) => re.test(c.path))?.[1];
+  if (tool) return { kind: 'external', label: tool, external: true, autoRenew: tool === 'acme.sh' ? /acme\.sh/.test(c.renewal ?? '') || null : null, renewalNote: `${tool} renews this certificate; VNM does not.` };
+  if (under(opts.letsencryptLive) || under('/etc/letsencrypt/live')) {
+    const auto = /^certbot \((systemd timer|cron)\)/.test(c.renewal ?? '');
+    return {
+      kind: 'letsencrypt',
+      label: "Let's Encrypt (certbot)",
+      external: false,
+      autoRenew: auto,
+      renewalNote: auto ? 'certbot renews it automatically before it expires.' : "This certificate is managed by Let's Encrypt but automatic renewal could not be detected.",
+    };
+  }
+  if (under(opts.sslDir)) return { kind: 'vnm', label: 'Uploaded with VNM', external: false, autoRenew: false, renewalNote: 'Renew it yourself: get a new certificate from your provider and use Replace certificate.' };
+  return { kind: 'server', label: 'Installed on the server', external: false, autoRenew: false, renewalNote: 'Not installed by VNM and no renewal was detected. Replace it before it expires.' };
+}

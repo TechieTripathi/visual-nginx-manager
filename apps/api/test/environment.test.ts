@@ -1,6 +1,6 @@
 import { analyze } from '@vnm/nginx';
 import { describe, expect, it } from 'vitest';
-import { expiryOf } from '../src/certs.js';
+import { certificateSource as sourceOf, expiryOf } from '../src/certs.js';
 import { classifyEnvironment, parseMarkers } from '../src/environment.js';
 
 const conf = (text: string) => analyze({ mainPath: '/etc/nginx/nginx.conf', files: [{ path: '/etc/nginx/nginx.conf', text }] });
@@ -46,4 +46,23 @@ describe('certificate expiry levels (US-704)', () => {
     [3, 'critical'],
     [-1, 'expired'],
   ])('%i days → %s', (d, level) => expect(expiryOf(inDays(d), now)?.level).toBe(level));
+});
+
+describe('certificate source (certificate spec §13/§14)', () => {
+  const opts = { sslDir: '/etc/ssl/vnm', letsencryptLive: '/etc/letsencrypt/live' };
+  it.each([
+    ['/etc/letsencrypt/live/a.com/fullchain.pem', 'certbot (systemd timer)', 'letsencrypt', true],
+    ['/etc/letsencrypt/live/a.com/fullchain.pem', 'not configured (no certbot renewal file)', 'letsencrypt', false],
+    ['/etc/ssl/vnm/a.com/20260925-abc/fullchain.pem', undefined, 'vnm', false],
+    ['/root/.acme.sh/a.com_ecc/fullchain.cer', 'acme.sh (cron) — may apply', 'external', true],
+    ['/etc/nginx/ssl-certificates/a.com.crt', undefined, 'external', null],
+    ['/etc/nginx/ssl/a.com.crt', 'not detected (renew it yourself)', 'server', false],
+  ] as const)('%s → %s', (path, renewal, kind, autoRenew) => {
+    const s = sourceOf({ path, ...(renewal ? { renewal } : {}) }, opts);
+    expect(s).toMatchObject({ kind, autoRenew, external: kind === 'external' });
+  });
+
+  it('everything is external when the whole server is panel- or Docker-managed', () => {
+    expect(sourceOf({ path: '/etc/nginx/ssl/a.crt' }, { ...opts, environment: { canModify: false, name: 'Plesk' } })).toMatchObject({ kind: 'external', label: 'Managed by Plesk' });
+  });
 });

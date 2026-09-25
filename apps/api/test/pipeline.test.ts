@@ -22,7 +22,7 @@ const { config } = await import('../src/config.js');
 const { encrypt, setMasterKeyForTests } = await import('../src/crypto.js');
 const { Change, Server } = await import('../src/models.js');
 const { runChange } = await import('../src/pipeline.js');
-const { createChange, createHttpsChange, createRestore, createServiceChange, runDiscovery } = await import('../src/services.js');
+const { createChange, createHttpsChange, createRestore, createServiceChange, runDiscovery, websiteHttps } = await import('../src/services.js');
 
 let mongoUp = true;
 let server: InstanceType<typeof Server>;
@@ -305,5 +305,35 @@ describe('pipeline: replace certificate / existing / .pfx', () => {
     const d = await apply(c);
     expect(d.status, d.error ?? '').toBe('applied');
     expect(readFileSync(certPaths().cert, 'utf8').trim()).toBe(bundle.certificate.trim());
+  });
+
+  it('analysis: current certificate with source, the options that work, and why the others do not', async () => {
+    const before = await websiteHttps(server as never, (await site('api.lab.test')).id);
+    expect(before).toMatchObject({ mode: 'enable', https: false, current: [], options: { letsencrypt: { ok: true }, upload: { ok: true } } });
+    expect(before.detected).toContain('1 HTTP server block');
+    const old = await withHttps();
+    const now = await websiteHttps(server as never, (await site('api.lab.test')).id);
+    expect(now).toMatchObject({ mode: 'replace', https: true, httpToHttps: true, affected: { serverBlocks: 1, certificates: 1 }, external: null });
+    expect(now.current[0]).toMatchObject({ path: old.cert, source: { kind: 'vnm', label: 'Uploaded with VNM' } });
+    expect(now.options.letsencrypt).toMatchObject({ ok: false, reason: expect.stringContaining('not supported yet') });
+    expect(now.options.upload.ok).toBe(true);
+    expect(now.detected).toEqual(expect.arrayContaining(['1 HTTPS server block', 'HTTP → HTTPS redirect', 'Existing certificate']));
+  });
+
+  it('replacing a certificate another tool manages needs explicit consent', async () => {
+    // A certificate issued by acme.sh (path convention), used by api.lab.test.
+    const acme = join(fake.root, 'root', '.acme.sh', 'api.lab.test_ecc');
+    mkdirSync(acme, { recursive: true });
+    const first = makeCert(['api.lab.test']);
+    writeFileSync(join(acme, 'fullchain.cer'), first.certificate);
+    writeFileSync(join(acme, 'api.lab.test.key'), first.privateKey);
+    writeFileSync(API(), readFileSync(API(), 'utf8').replace(/listen 80;\n\s*listen \[::\]:80;/, `listen 443 ssl;\n    ssl_certificate ${acme}/fullchain.cer;\n    ssl_certificate_key ${acme}/api.lab.test.key;`));
+    const id = (await site('api.lab.test')).id;
+    const h = await websiteHttps(server as never, id);
+    expect(h.external).toMatchObject({ label: 'acme.sh' });
+    const next = makeCert(['api.lab.test']);
+    await expect(createHttpsChange(server as never, { websiteId: id, method: 'custom', ...next, redirect: true })).rejects.toThrow(/managed by acme.sh.*Confirm/);
+    const c = await createHttpsChange(server as never, { websiteId: id, method: 'custom', ...next, redirect: true, acknowledgeExternal: true });
+    expect(c.request).toMatchObject({ kind: 'replace-certificate' });
   });
 });

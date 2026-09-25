@@ -346,3 +346,81 @@ export function checkReplaceCertificate(req: ReplaceCertificateInput, before: An
     if (s.ssl.certificate !== req.certificate || s.ssl.key !== req.key) fail(`${s.domains[0] ?? now!.name} would not use the new certificate`);
   }
 }
+
+/** One server block of a website, as the HTTPS analysis reports it. */
+export interface HttpsBlock {
+  serverId: string;
+  file: string;
+  line: number;
+  domains: string[];
+  listen: string[];
+  tls: boolean;
+  /** Only redirects (e.g. the port-80 → HTTPS block). */
+  redirectOnly: boolean;
+  redirectsToHttps: boolean;
+  certificate?: string;
+  key?: string;
+  /** Where the certificate setting is written: in the block, inherited from http {}, or in a shared file. */
+  certificateFrom?: 'block' | 'http' | 'shared-file';
+  sharedFile?: string;
+  /** Lines carry certbot's "# managed by Certbot" comment. */
+  certbot: boolean;
+}
+
+export interface HttpsAnalysis {
+  websiteId: string;
+  name: string;
+  blocks: HttpsBlock[];
+  /** Certificate files the site's TLS blocks use. */
+  certificates: string[];
+  /** Plain-language findings, e.g. "HTTP → HTTPS redirect". */
+  detected: string[];
+}
+
+/** What a website's HTTPS looks like today, without planning anything (§12 of the certificate spec). */
+export function httpsAnalysis(a: Analysis, websiteId: string): HttpsAnalysis {
+  const w = a.model.websites.find((x) => x.id === websiteId);
+  if (!w) throw new ChangeRefused('Website not found. The configuration may have changed; refresh and try again.');
+  const blocks: HttpsBlock[] = [];
+  for (const s of a.model.servers.filter((x) => x.enabled && w.serverIds.includes(x.id))) {
+    const node = a.refs.servers.get(s.id);
+    const tls = hasSsl(s);
+    const own = node?.children.find((c) => c.d.name === 'ssl_certificate' && c.d.block === undefined);
+    const text = node ? a.config.files.get(node.file)?.text ?? '' : '';
+    const lineOf = (n: ENode | undefined) => (n && n.file === node?.file ? text.slice(n.d.end, nextLine(text, n.d.end)) : '');
+    const certbot = !!node?.children.some((c) => /managed by Certbot/i.test(lineOf(c)));
+    blocks.push({
+      serverId: s.id,
+      file: s.source.file,
+      line: s.source.line,
+      domains: s.domains,
+      listen: s.listen.map((l) => l.raw),
+      tls,
+      redirectOnly: s.type === 'redirect',
+      redirectsToHttps: s.httpsRedirect,
+      ...(s.ssl.certificate && tls ? { certificate: s.ssl.certificate } : {}),
+      ...(s.ssl.key && tls ? { key: s.ssl.key } : {}),
+      ...(tls && s.ssl.certificate
+        ? own && node && own.file !== node.file
+          ? { certificateFrom: 'shared-file' as const, sharedFile: own.file }
+          : { certificateFrom: s.ssl.inherited ? ('http' as const) : ('block' as const) }
+        : {}),
+      certbot,
+    });
+  }
+  const tlsBlocks = blocks.filter((b) => b.tls);
+  const httpServing = blocks.filter((b) => !b.tls && !b.redirectOnly);
+  const certificates = [...new Set(tlsBlocks.map((b) => b.certificate).filter((c): c is string => !!c))];
+  const ports = [...new Set(blocks.flatMap((b) => a.model.servers.find((s) => s.id === b.serverId)!.listen.map((l) => l.port ?? 80)))].sort((x, y) => x - y);
+  const detected: string[] = [];
+  if (httpServing.length) detected.push(`${httpServing.length} HTTP server block${httpServing.length > 1 ? 's' : ''}`);
+  if (tlsBlocks.length) detected.push(`${tlsBlocks.length} HTTPS server block${tlsBlocks.length > 1 ? 's' : ''}`);
+  if (blocks.some((b) => b.redirectsToHttps && !b.tls)) detected.push('HTTP → HTTPS redirect');
+  if (certificates.length) detected.push(certificates.length === 1 ? 'Existing certificate' : `${certificates.length} different certificates`);
+  if (blocks.some((b) => b.certbot)) detected.push("Let's Encrypt configuration (certbot)");
+  if (tlsBlocks.some((b) => b.certificateFrom === 'http')) detected.push('Certificate inherited from the http {} block');
+  if (tlsBlocks.some((b) => b.certificateFrom === 'shared-file')) detected.push('Certificate set in a shared file');
+  if (httpServing.length && tlsBlocks.length && !blocks.some((b) => b.redirectsToHttps)) detected.push('Partly HTTPS (some blocks serve plain HTTP)');
+  if (ports.some((p) => p !== 80 && p !== 443)) detected.push(`Listens on port ${ports.join(', ')}`);
+  return { websiteId: w.id, name: w.name, blocks, certificates, detected };
+}

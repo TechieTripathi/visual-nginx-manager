@@ -11,7 +11,7 @@ import { ChangeFlow } from './ChangeFlow';
 import { TargetSummary } from './WorkTarget';
 import { ErrorText, Field, Notice } from './app';
 
-type Method = 'letsencrypt' | 'existing' | 'custom' | 'pfx';
+export type Method = 'letsencrypt' | 'existing' | 'custom' | 'pfx';
 
 /** Does certificate name `pattern` (e.g. "*.example.com") cover `domain`? Wildcards cover one label. */
 function covers(pattern: string, domain: string): boolean {
@@ -50,6 +50,9 @@ export function HttpsForm({
   replacing = false,
   certificates = [],
   current,
+  fixedMethod,
+  acknowledgeExternal,
+  onBack,
 }: {
   serverId: string;
   websiteId: string;
@@ -62,8 +65,14 @@ export function HttpsForm({
   certificates?: CertificateView[];
   /** The certificate the site uses now. */
   current?: string;
+  /** The source was already chosen (Manage certificate): don't offer the others. */
+  fixedMethod?: Method;
+  /** The user confirmed replacing a certificate another tool manages. */
+  acknowledgeExternal?: boolean;
+  /** Shows "Back" instead of "Cancel" (a step inside Manage certificate). */
+  onBack?: () => void;
 }) {
-  const [method, setMethod] = useState<Method>(replacing ? 'custom' : 'letsencrypt');
+  const [method, setMethod] = useState<Method>(fixedMethod ?? (replacing ? 'custom' : 'letsencrypt'));
   const [email, setEmail] = useState('');
   const [certificate, setCertificate] = useState('');
   const [privateKey, setPrivateKey] = useState('');
@@ -89,7 +98,7 @@ export function HttpsForm({
     setBusy(true);
     setError(null);
     try {
-      const common = { websiteId, method, redirect };
+      const common = { websiteId, method, redirect, ...(acknowledgeExternal ? { acknowledgeExternal } : {}) };
       const body =
         method === 'letsencrypt'
           ? { ...common, ...(email ? { email } : {}) }
@@ -114,13 +123,14 @@ export function HttpsForm({
 
   return (
     <form onSubmit={preview} className="space-y-4">
-      <TargetSummary />
-      <p className="text-sm text-muted-foreground">Names on the certificate: {domains.join(', ')}</p>
-      {replacing && current && (
+      {!fixedMethod && <TargetSummary />}
+      {!fixedMethod && <p className="text-sm text-muted-foreground">Names on the certificate: {domains.join(', ')}</p>}
+      {replacing && current && !fixedMethod && (
         <p className="text-sm text-muted-foreground">
           Now using <span className="font-mono text-xs break-all">{current}</span>. Only the certificate changes; ports and redirects stay as they are, and the old files are kept.
         </p>
       )}
+      {!fixedMethod && (
       <RadioGroup value={method} onValueChange={(v) => setMethod(v as Method)} className="gap-2 text-sm" aria-label="Certificate source">
         {!replacing && (
           <Choice value="letsencrypt">
@@ -137,6 +147,7 @@ export function HttpsForm({
           <strong>A certificate already on this server</strong> — reuse one another site uses (e.g. a wildcard). Nothing is uploaded.
         </Choice>
       </RadioGroup>
+      )}
 
       {method === 'letsencrypt' && (
         <Field label="Email for expiry notices (recommended)">
@@ -205,8 +216,8 @@ export function HttpsForm({
       )}
       <ErrorText error={error} />
       <div className="flex justify-end gap-2">
-        <Button variant="outline" type="button" onClick={onClose}>
-          Cancel
+        <Button variant="outline" type="button" onClick={onBack ?? onClose}>
+          {onBack ? 'Back' : 'Cancel'}
         </Button>
         <Button type="submit" variant="default" busy={busy} disabled={!canWrite || (method === 'existing' && !certificatePath) || (method === 'pfx' && !pfx)}>
           {method === 'letsencrypt' ? 'Check and preview' : 'Check certificate and preview'}
