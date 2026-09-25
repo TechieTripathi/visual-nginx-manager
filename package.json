@@ -2,7 +2,8 @@
   "name": "vnm",
   "private": true,
   "version": "0.1.0",
-  "description": "Visual Nginx Manager \u2014 discover and safely edit existing Nginx configuration over SSH",
+  "license": "MIT",
+  "description": "Visual Nginx Manager — discover and safely edit existing Nginx configuration over SSH",
   "type": "module",
   "workspaces": [
     "packages/*",

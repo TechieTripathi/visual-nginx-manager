@@ -228,3 +228,13 @@ docs/PRD.md          Product requirements (Section 0 = this MVP)
 
 Let's Encrypt wildcard certificates (DNS challenge), topology graph, application detection, a helper script
 for least-privilege access, user accounts and login, raw config editing, and adding new routes to an existing website.
+
+## 10. Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first, and please report security
+issues privately ([SECURITY.md](SECURITY.md)). Everyone who takes part follows the
+[code of conduct](CODE_OF_CONDUCT.md).
+
+## License
+
+[MIT](LICENSE)

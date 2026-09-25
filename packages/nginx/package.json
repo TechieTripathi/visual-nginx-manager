@@ -1,6 +1,7 @@
 {
   "name": "@vnm/nginx",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "description": "Pure Nginx config tokenizer, span-preserving parser, normalized model and patch engine (no I/O)",
   "type": "module",
