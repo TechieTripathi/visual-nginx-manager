@@ -1,9 +1,12 @@
 import { parseConfig, type ConfigFileInput, type ParsedConfig } from './config.js';
-import { semanticDiff, serverKey, type DiffEntry } from './diff.js';
+import { serverKey, type DiffEntry } from './diff.js';
+import type { FactChange } from './facts.js';
+import type { Impact } from './impact.js';
+import type { Risk } from './risk.js';
 import { buildModel, type ModelRefs, type NginxModel } from './model.js';
 import { basename, dirname, globToRegExp, join } from './paths.js';
 import { formatTarget, isValidDomain, isValidUrlPath, validateTarget, type TargetInput } from './validate.js';
-import { ACME_PATH, planAcmeLocation, planHttpsConfig, type HttpsConfigInput } from './https.js';
+import { ACME_PATH, type HttpsConfigInput } from './https.js';
 
 /** Replace [start, end) of the original text with `text`. */
 export interface Edit {
@@ -100,6 +103,13 @@ export interface ChangePlan {
   /** Semantic diff this change must produce (checked again after writing, G4). */
   expected: DiffEntry[];
   warnings: string[];
+  /** Every directive-level difference (generic; also re-checked after writing). Set by planChange. */
+  facts?: FactChange[];
+  /** What else is affected. Set by planChange. */
+  impact?: Impact;
+  risk?: Risk;
+  /** Text to type before Apply (high-risk changes, deletes). */
+  confirmText?: string;
 }
 
 /** The change cannot be made safely. The message is shown to the user as-is. */
@@ -122,31 +132,7 @@ export function analyze(input: { mainPath: string; files: ConfigFileInput[] }): 
   return { config, model, refs };
 }
 
-export function planChange(a: Analysis, req: ChangeRequest): ChangePlan {
-  const plan =
-    req.kind === 'set-proxy-target'
-      ? planSetProxyTarget(a, req)
-      : req.kind === 'create-reverse-proxy'
-        ? planCreateReverseProxy(a, req)
-        : req.kind === 'remove-route'
-          ? planRemoveRoute(a, req)
-          : req.kind === 'add-acme-location'
-            ? (planAcmeLocation(a, req.websiteId) ?? noChange())
-            : req.kind === 'enable-https-config'
-              ? planHttpsConfig(a, req)
-              : planWebsiteFile(a, req);
-  // Verify intent before anything touches a server: apply in memory, re-parse, and compare.
-  const after = applyPlanInMemory(a, plan);
-  if (after.config.errors.length > a.config.errors.length) {
-    throw new ChangeRefused(`The generated configuration does not parse: ${after.config.errors.at(-1)!.message}`);
-  }
-  const actual = semanticDiff(a.model, after.model);
-  checkIntent(req, actual, a.model, after.model);
-  plan.expected = actual;
-  return plan;
-}
-
-function planSetProxyTarget(a: Analysis, req: Extract<ChangeRequest, { kind: 'set-proxy-target' }>): ChangePlan {
+export function planSetProxyTarget(a: Analysis, req: Extract<ChangeRequest, { kind: 'set-proxy-target' }>): ChangePlan {
   const errors = validateTarget(req.target);
   if (errors.length) throw new ChangeRefused(errors.join('; '));
 
@@ -176,7 +162,7 @@ function planSetProxyTarget(a: Analysis, req: Extract<ChangeRequest, { kind: 'se
   };
 }
 
-function planCreateReverseProxy(a: Analysis, req: Extract<ChangeRequest, { kind: 'create-reverse-proxy' }>): ChangePlan {
+export function planCreateReverseProxy(a: Analysis, req: Extract<ChangeRequest, { kind: 'create-reverse-proxy' }>): ChangePlan {
   const domain = req.domain.trim().toLowerCase();
   if (!isValidDomain(domain)) throw new ChangeRefused(`"${req.domain}" is not a valid domain name.`);
   const errors = validateTarget(req.target);
@@ -238,7 +224,7 @@ export function generateReverseProxySite(domain: string, target: TargetInput): s
 }
 
 /** Removes one location block: exactly its bytes, plus its own line when it stands alone on it. */
-function planRemoveRoute(a: Analysis, req: Extract<ChangeRequest, { kind: 'remove-route' }>): ChangePlan {
+export function planRemoveRoute(a: Analysis, req: Extract<ChangeRequest, { kind: 'remove-route' }>): ChangePlan {
   const route = a.model.servers.flatMap((s) => s.routes).find((r) => r.id === req.routeId);
   const handle = a.refs.routes.get(req.routeId);
   if (!route || !handle?.location) throw new ChangeRefused('Route not found. The configuration may have changed; refresh and try again.');
@@ -270,10 +256,10 @@ function planRemoveRoute(a: Analysis, req: Extract<ChangeRequest, { kind: 'remov
   };
 }
 
-type WebsiteFileRequest = Extract<ChangeRequest, { kind: 'disable-website' | 'enable-website' | 'delete-website' }>;
+export type WebsiteFileRequest = Extract<ChangeRequest, { kind: 'disable-website' | 'enable-website' | 'delete-website' }>;
 
 /** Enable, disable and delete work on whole files or links only: no line of the file is edited. */
-function planWebsiteFile(a: Analysis, req: WebsiteFileRequest): ChangePlan {
+export function planWebsiteFile(a: Analysis, req: WebsiteFileRequest): ChangePlan {
   const w = a.model.websites.find((x) => x.id === req.websiteId);
   if (!w) throw new ChangeRefused('Website not found. The configuration may have changed; refresh and try again.');
   const servers = a.model.servers.filter((s) => w.serverIds.includes(s.id));
@@ -333,7 +319,7 @@ function planWebsiteFile(a: Analysis, req: WebsiteFileRequest): ChangePlan {
   };
 }
 
-function noChange(): ChangePlan {
+export function noChange(): ChangePlan {
   return { summary: 'No change needed', changes: [], expected: [], warnings: [] };
 }
 
@@ -343,8 +329,8 @@ export function applyPlanInMemory(a: Analysis, plan: ChangePlan): Analysis {
   return analyze({ mainPath: a.config.mainPath, files: applyFileChanges(files, plan.changes) });
 }
 
-/** G4 at planning time: the change must do exactly what was asked and nothing else. */
-function checkIntent(req: ChangeRequest, diff: DiffEntry[], model: NginxModel, after: NginxModel): void {
+/** G4 at planning time for the original change kinds: the change must do exactly what was asked and nothing else. */
+export function checkIntent(req: ChangeRequest, diff: DiffEntry[], model: NginxModel, after: NginxModel): void {
   const fail = (why: string) => {
     throw new ChangeRefused(`Safety check failed: ${why}. Nothing was changed.`);
   };

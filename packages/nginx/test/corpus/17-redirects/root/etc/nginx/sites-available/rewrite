@@ -1,0 +1,6 @@
+server {
+    listen 80;
+    server_name r.example.com;
+    rewrite ^/blog/(.*)$ /posts/$1 permanent;
+    location / { proxy_pass http://127.0.0.1:3000; }
+}

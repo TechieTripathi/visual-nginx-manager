@@ -1,0 +1,9 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/assets": "/etc/nginx/sites-available/assets"
+  },
+  "expect": {
+    "websites": 1
+  }
+}

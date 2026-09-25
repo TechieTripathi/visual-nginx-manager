@@ -73,7 +73,11 @@ export function parseConfig(input: ConfigInput): ParsedConfig {
     } catch (e) {
       if (!(e instanceof ParseError)) throw e;
       cf.error = { message: e.message, line: e.line };
-      errors.push({ file: f.path, line: e.line, message: e.message });
+      // A link and its target hold the same bytes: report the problem once, under the path Nginx loads.
+      const twin = errors.findIndex((x) => files.get(x.file)?.realPath === cf.realPath && x.line === e.line);
+      const entry = { file: f.path, line: e.line, message: e.message };
+      if (twin === -1) errors.push(entry);
+      else if (f.realPath && f.realPath !== f.path) errors[twin] = entry;
     }
     files.set(f.path, cf);
   }

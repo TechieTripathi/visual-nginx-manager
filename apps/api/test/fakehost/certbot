@@ -1,0 +1,11 @@
+#!/bin/sh
+[ "$1" = --version ] && { echo "certbot 2.9.0"; exit 0; }
+echo "$*" > "$VNM_FAKE_ROOT/state/certbot-args"
+if [ -f "$VNM_FAKE_ROOT/state/certbot-fail" ]; then
+  echo "Certbot failed to authenticate some domains (authenticator: webroot)." >&2
+  echo "  Detail: Invalid response from http://api.lab.test/.well-known/acme-challenge/x: 404" >&2; exit 1
+fi
+name=""; while [ $# -gt 0 ]; do [ "$1" = --cert-name ] && name=$2; shift; done
+mkdir -p "$VNM_LETSENCRYPT_LIVE/$name"
+echo "-----BEGIN CERTIFICATE-----" > "$VNM_LETSENCRYPT_LIVE/$name/fullchain.pem"
+echo "-----BEGIN PRIVATE KEY-----" > "$VNM_LETSENCRYPT_LIVE/$name/privkey.pem"

@@ -1,4 +1,8 @@
 import { standaloneNodes, type ENode, type ParsedConfig } from './config.js';
+import { resolveEffective, websocketStatus, type EffectiveValue } from './effective.js';
+import { scopeKeys } from './facts.js';
+import { hash } from './hash.js';
+import { buildScopes, type Scope } from './scope.js';
 import { dirname, join } from './paths.js';
 
 export interface SourceRef {
@@ -31,7 +35,7 @@ export interface ProxyTarget {
   upstream?: { name: string; servers: string[] };
 }
 
-export type RouteType = 'reverse_proxy' | 'static' | 'redirect' | 'other';
+export type RouteType = 'reverse_proxy' | 'static' | 'redirect' | 'php' | 'other';
 export type MatchType = 'prefix' | 'exact' | 'regex' | 'regex_nocase' | 'prefix_priority' | 'named';
 
 export interface Route {
@@ -43,11 +47,26 @@ export interface Route {
   root?: string;
   alias?: string;
   redirect?: { code: number; url: string };
+  /** PHP-FPM backend (fastcgi_pass), e.g. "unix:/run/php/php8.3-fpm.sock". */
+  fastcgi?: string;
   source: SourceRef;
   nested: boolean;
   /** True when VNM may change this route's proxy target. */
   editable: boolean;
   reasons: string[];
+  /** Key of the location in the facts diff (loaded config only). */
+  scopeKey?: string;
+  /** Effective per-route settings (upload size, timeouts, WebSocket). */
+  settings?: RouteSettings;
+}
+
+/** Settings VNM shows and edits per site/route, with where each value comes from. */
+export const SITE_SETTINGS = ['client_max_body_size', 'client_body_timeout', 'keepalive_timeout', 'send_timeout', 'proxy_read_timeout', 'proxy_send_timeout', 'proxy_connect_timeout'] as const;
+export type SiteSetting = (typeof SITE_SETTINGS)[number];
+
+export interface RouteSettings {
+  values: Partial<Record<SiteSetting, EffectiveValue>>;
+  websocket: { enabled: boolean; missing: string[] };
 }
 
 export interface ServerBlock {
@@ -69,6 +88,10 @@ export interface ServerBlock {
   type: RouteType;
   managementLevel: ManagementLevel;
   reasons: string[];
+  /** Key of the server block in the facts diff (loaded config only). */
+  scopeKey?: string;
+  /** Effective server-level settings (upload size, timeouts…). */
+  settings?: Partial<Record<SiteSetting, EffectiveValue>>;
 }
 
 export interface Website {
@@ -91,11 +114,75 @@ export interface Website {
   sourceFiles: string[];
 }
 
-export interface Upstream {
-  name: string;
-  servers: string[];
-  source: SourceRef;
+export interface UpstreamMember {
+  address: string;
+  weight?: number;
+  maxFails?: number;
+  failTimeout?: string;
+  backup: boolean;
+  down: boolean;
+  raw: string;
 }
+
+export type BalanceMethod = 'round_robin' | 'least_conn' | 'ip_hash' | 'hash' | 'random';
+
+export interface Upstream {
+  id: string;
+  name: string;
+  /** "http" upstreams serve websites; "stream" upstreams serve TCP/UDP proxies. */
+  context: 'http' | 'stream';
+  servers: string[];
+  members: UpstreamMember[];
+  method: BalanceMethod;
+  hashKey?: string;
+  keepalive?: number;
+  source: SourceRef;
+  /** Websites (ids) whose routes proxy to this upstream. */
+  usedByWebsites: string[];
+  /** Stream proxies (ids) that forward to it. */
+  usedByStreams: string[];
+  /** Directives VNM does not model inside the block (kept as-is). */
+  unmodelled: string[];
+  scopeKey?: string;
+}
+
+/** A `server` inside `stream {}`: a TCP or UDP proxy. */
+export interface StreamServer {
+  id: string;
+  listen: { raw: string; port: number | null; address: string | null; udp: boolean }[];
+  proxyPass?: string;
+  upstream?: string;
+  source: SourceRef;
+  managementLevel: ManagementLevel;
+  reasons: string[];
+  scopeKey?: string;
+}
+
+export interface CacheZone {
+  name: string;
+  path: string;
+  /** keys_zone size, e.g. "10m". */
+  keysSize: string;
+  maxSize?: string;
+  inactive?: string;
+  raw: string;
+  source: SourceRef;
+  usedByWebsites: string[];
+}
+
+export interface RateZone {
+  name: string;
+  key: string;
+  /** e.g. "10r/s". */
+  rate: string;
+  size: string;
+  raw: string;
+  source: SourceRef;
+  usedByWebsites: string[];
+}
+
+export const GLOBAL_SETTINGS = ['worker_processes', 'worker_connections', 'keepalive_timeout', 'client_max_body_size', 'client_body_timeout', 'client_header_timeout', 'send_timeout', 'server_tokens', 'gzip'] as const;
+export type GlobalSetting = (typeof GLOBAL_SETTINGS)[number];
 
 export interface Layout {
   sitesEnabledDir?: string;
@@ -124,6 +211,11 @@ export interface NginxModel {
   servers: ServerBlock[];
   websites: Website[];
   upstreams: Upstream[];
+  streams: StreamServer[];
+  cacheZones: CacheZone[];
+  rateZones: RateZone[];
+  /** Effective global values (main/events/http). */
+  global: Partial<Record<GlobalSetting, EffectiveValue>>;
   layout: Layout;
   files: ModelFile[];
   issues: ModelIssue[];
@@ -133,6 +225,10 @@ export interface NginxModel {
 export interface ModelRefs {
   servers: Map<string, ENode>;
   routes: Map<string, { location: ENode | null; proxyPass: ENode | null; server: ENode }>;
+  /** Scope (context) of each ENode block, for the loaded config. */
+  scopes: Map<ENode, Scope>;
+  upstreams: Map<string, ENode>;
+  streams: Map<string, ENode>;
 }
 
 /** Directives the model understands. Anything else in a server block makes it "partially managed". */
@@ -142,8 +238,12 @@ const KNOWN = new Set([
   'return', 'access_log', 'error_log', 'ssl_certificate', 'ssl_certificate_key', 'ssl_protocols', 'ssl_ciphers',
   'ssl_prefer_server_ciphers', 'ssl_session_cache', 'ssl_session_timeout', 'ssl_session_tickets', 'ssl_dhparam',
   'include', 'try_files', 'client_max_body_size', 'expires', 'add_header', 'gzip', 'charset', 'alias', 'http2',
-  'autoindex', 'error_page', 'server_tokens', 'keepalive_timeout',
+  'autoindex', 'error_page', 'server_tokens', 'keepalive_timeout', 'fastcgi_pass', 'fastcgi_index', 'fastcgi_param',
+  'fastcgi_split_path_info', 'limit_req', 'limit_req_status', 'send_timeout',
 ]);
+
+/** Distribution-provided includes: they are read-only for VNM, but using them is normal, not "partial". */
+const STANDARD_INCLUDE = /(?:^|\/)(fastcgi_params|fastcgi\.conf|fastcgi-php\.conf|proxy_params|uwsgi_params|scgi_params|mime\.types|options-ssl-nginx\.conf)$/;
 
 /**
  * Directive families that only tune behaviour (compression, timeouts, buffers, headers, access rules).
@@ -151,7 +251,7 @@ const KNOWN = new Set([
  * model (fastcgi_pass, uwsgi_pass, grpc_pass, rewrite, set, map, lua…) are deliberately not listed.
  */
 const SAFE_FAMILIES =
-  /^(gzip(_\w+)?|proxy_(?!pass$)\w+|ssl_\w+|client_\w+|keepalive_\w+|send_timeout|sendfile(_\w+)?|tcp_\w+|types_\w+|default_type|etag|if_modified_since|server_name_in_redirect|port_in_redirect|absolute_redirect|log_not_found|log_subrequest|open_file_cache(_\w+)?|limit_rate(_after)?|add_trailer|source_charset|override_charset|allow|deny|auth_basic(_user_file)?|satisfy|internal|resolver(_timeout)?|reset_timedout_connection|large_client_header_buffers|http2_\w+|recursive_error_pages|output_buffers|postpone_output|directio|aio)$/;
+  /^(gzip(_\w+)?|proxy_(?!pass$)\w+|fastcgi_\w+|ssl_\w+|client_\w+|keepalive_\w+|send_timeout|sendfile(_\w+)?|tcp_\w+|types_\w+|default_type|etag|if_modified_since|server_name_in_redirect|port_in_redirect|absolute_redirect|log_not_found|log_subrequest|open_file_cache(_\w+)?|limit_rate(_after)?|add_trailer|source_charset|override_charset|allow|deny|auth_basic(_user_file)?|satisfy|internal|resolver(_timeout)?|reset_timedout_connection|large_client_header_buffers|http2_\w+|recursive_error_pages|output_buffers|postpone_output|directio|aio)$/;
 
 const isKnown = (name: string) => KNOWN.has(name) || SAFE_FAMILIES.test(name);
 
@@ -164,19 +264,25 @@ function certbotRedirect(n: ENode): { code: number; url: string } | undefined {
 }
 
 export function buildModel(config: ParsedConfig): { model: NginxModel; refs: ModelRefs } {
-  const refs: ModelRefs = { servers: new Map(), routes: new Map() };
+  const index = buildScopes(config);
+  const keys = scopeKeys(index);
+  const refs: ModelRefs = { servers: new Map(), routes: new Map(), scopes: index.byNode, upstreams: new Map(), streams: new Map() };
   const issues: ModelIssue[] = config.errors.map((e) => ({ severity: 'error' as const, message: e.message, source: { file: e.file, line: e.line, endLine: e.line } }));
 
   const http = config.tree.find((n) => n.d.name === 'http');
   const httpChildren = http?.children ?? [];
+  const stream = config.tree.find((n) => n.d.name === 'stream');
+  const streamChildren = stream?.children ?? [];
+  const keyOf = (n: ENode) => {
+    const sc = index.byNode.get(n);
+    return sc ? keys.get(sc) : undefined;
+  };
 
-  const upstreams: Upstream[] = httpChildren
-    .filter((n) => n.d.name === 'upstream' && n.d.args[0])
-    .map((n) => ({
-      name: n.d.args[0]!,
-      servers: n.children.filter((c) => c.d.name === 'server').map((c) => c.d.args[0] ?? ''),
-      source: ref(n),
-    }));
+  const upstreams: Upstream[] = [
+    ...httpChildren.filter((n) => n.d.name === 'upstream' && n.d.args[0]).map((n) => buildUpstream(n, 'http', keyOf(n), refs)),
+    ...streamChildren.filter((n) => n.d.name === 'upstream' && n.d.args[0]).map((n) => buildUpstream(n, 'stream', keyOf(n), refs)),
+  ];
+  const httpUpstreams = upstreams.filter((u) => u.context === 'http');
 
   const layout = detectLayout(config);
   const realOf = (p: string) => config.files.get(p)?.realPath ?? p;
@@ -184,7 +290,9 @@ export function buildModel(config: ParsedConfig): { model: NginxModel; refs: Mod
 
   const files: ModelFile[] = [...config.files.values()].map((f) => {
     const loaded = config.loaded.has(f.path);
-    const disabled = !loaded && !loadedReal.has(f.realPath) && !!layout.sitesAvailableDir && dirname(f.path) === layout.sitesAvailableDir;
+    // Something in sites-enabled links to it (even if that link failed to parse): enabled, not disabled.
+    const linked = [...config.files.values()].some((x) => x.path !== f.path && x.realPath === f.path);
+    const disabled = !loaded && !linked && !loadedReal.has(f.realPath) && !!layout.sitesAvailableDir && dirname(f.path) === layout.sitesAvailableDir;
     return { path: f.path, realPath: f.realPath, loaded, disabled, utf8: f.utf8, ...(f.error ? { error: f.error } : {}) };
   });
 
@@ -195,7 +303,7 @@ export function buildModel(config: ParsedConfig): { model: NginxModel; refs: Mod
     errorLog: config.tree.find((n) => n.d.name === 'error_log')?.d.args[0] ?? httpChildren.find((n) => n.d.name === 'error_log')?.d.args[0],
   };
 
-  const ctx: Ctx = { config, refs, upstreams, inherited };
+  const ctx: Ctx = { config, refs, upstreams: httpUpstreams, inherited, keyOf };
   const servers: ServerBlock[] = httpChildren.filter((n) => n.d.name === 'server').map((n) => buildServer(n, true, ctx));
 
   for (const f of files.filter((f) => f.disabled)) {
@@ -204,8 +312,129 @@ export function buildModel(config: ParsedConfig): { model: NginxModel; refs: Mod
   }
 
   issues.push(...duplicateNameIssues(servers));
+  const websites = groupWebsites(servers);
+  const websiteOf = (serverId: string) => websites.find((w) => w.serverIds.includes(serverId))?.id;
 
-  return { model: { servers, websites: groupWebsites(servers), upstreams, layout, files, issues }, refs };
+  const streams = streamChildren.filter((n) => n.d.name === 'server').map((n) => buildStream(n, upstreams, keyOf(n), refs, config));
+  for (const u of upstreams) {
+    if (u.context === 'http') {
+      u.usedByWebsites = [...new Set(servers.filter((s) => s.routes.some((r) => r.target?.upstream?.name === u.name)).map((s) => websiteOf(s.id)).filter((x): x is string => !!x))];
+    } else u.usedByStreams = streams.filter((st) => st.upstream === u.name).map((st) => st.id);
+  }
+
+  // Zones are declared once in http {} and referenced by name from sites (possibly inherited).
+  const httpScope = http ? index.byNode.get(http) : undefined;
+  const usersOf = (directive: string, zone: string) => {
+    const ids = new Set<string>();
+    for (const s of servers.filter((x) => x.enabled)) {
+      const node = refs.servers.get(s.id)!;
+      const locs = s.routes.map((r) => refs.routes.get(r.id)?.location).filter((l): l is ENode => !!l);
+      const scopes = [node, ...locs].map((x) => index.byNode.get(x)).filter((x): x is Scope => !!x);
+      if (scopes.some((sc) => resolveEffective(sc, directive).values.some((v) => v.includes(`zone=${zone}`) || v[0] === zone))) {
+        const w = websiteOf(s.id);
+        if (w) ids.add(w);
+      }
+    }
+    return [...ids];
+  };
+  const option = (n: ENode, k: string) => n.d.args.find((a) => a.startsWith(k + '='))?.slice(k.length + 1);
+  const cacheZones: CacheZone[] = httpChildren.filter((n) => n.d.name === 'proxy_cache_path').map((n) => {
+    const [name = '', size = ''] = (option(n, 'keys_zone') ?? '').split(':');
+    const maxSize = option(n, 'max_size');
+    const inactive = option(n, 'inactive');
+    return {
+      name,
+      path: n.d.args[0] ?? '',
+      keysSize: size,
+      ...(maxSize ? { maxSize } : {}),
+      ...(inactive ? { inactive } : {}),
+      raw: n.d.args.join(' '),
+      source: ref(n),
+      usedByWebsites: usersOf('proxy_cache', name),
+    };
+  });
+  const rateZones: RateZone[] = httpChildren.filter((n) => n.d.name === 'limit_req_zone').map((n) => {
+    const [name = '', size = ''] = (option(n, 'zone') ?? '').split(':');
+    return { name, key: n.d.args[0] ?? '', rate: option(n, 'rate') ?? '', size, raw: n.d.args.join(' '), source: ref(n), usedByWebsites: usersOf('limit_req', name) };
+  });
+
+  const global: NginxModel['global'] = {};
+  const events = index.root.children.find((sc) => sc.kind === 'events');
+  for (const name of GLOBAL_SETTINGS) {
+    const sc = name === 'worker_processes' ? index.root : name === 'worker_connections' ? events : httpScope;
+    if (sc) global[name] = resolveEffective(sc, name);
+  }
+
+  return { model: { servers, websites, upstreams, streams, cacheZones, rateZones, global, layout, files, issues }, refs };
+}
+
+function buildUpstream(n: ENode, context: 'http' | 'stream', scopeKey: string | undefined, refs: ModelRefs): Upstream {
+  const members: UpstreamMember[] = n.children
+    .filter((c) => c.d.name === 'server')
+    .map((c) => {
+      const [address = '', ...params] = c.d.args;
+      const p = (k: string) => params.find((x) => x.startsWith(k + '='))?.slice(k.length + 1);
+      const failTimeout = p('fail_timeout');
+      return {
+        address,
+        ...(p('weight') ? { weight: Number(p('weight')) } : {}),
+        ...(p('max_fails') ? { maxFails: Number(p('max_fails')) } : {}),
+        ...(failTimeout ? { failTimeout } : {}),
+        backup: params.includes('backup'),
+        down: params.includes('down'),
+        raw: c.d.args.join(' '),
+      };
+    });
+  const find = (name: string) => n.children.find((c) => c.d.name === name);
+  const method: BalanceMethod = find('least_conn') ? 'least_conn' : find('ip_hash') ? 'ip_hash' : find('hash') ? 'hash' : find('random') ? 'random' : 'round_robin';
+  const modelled = new Set(['server', 'least_conn', 'ip_hash', 'hash', 'random', 'keepalive', 'keepalive_timeout', 'keepalive_requests', 'zone']);
+  const id = 'ups_' + hash(`${context}:${n.d.args[0]}:${n.file}:${n.d.line}`);
+  refs.upstreams.set(id, n);
+  const hashKey = find('hash')?.d.args.join(' ');
+  const keepalive = find('keepalive')?.d.args[0];
+  return {
+    id,
+    name: n.d.args[0]!,
+    context,
+    servers: members.map((m) => m.address),
+    members,
+    method,
+    ...(hashKey ? { hashKey } : {}),
+    ...(keepalive ? { keepalive: Number(keepalive) } : {}),
+    source: ref(n),
+    usedByWebsites: [],
+    usedByStreams: [],
+    unmodelled: n.children.filter((c) => !modelled.has(c.d.name)).map((c) => `${c.d.name} (line ${c.d.line})`),
+    ...(scopeKey ? { scopeKey } : {}),
+  };
+}
+
+function buildStream(n: ENode, upstreams: Upstream[], scopeKey: string | undefined, refs: ModelRefs, config: ParsedConfig): StreamServer {
+  const id = 'str_' + hash(`${n.file}:${n.d.line}:${n.d.start}`);
+  refs.streams.set(id, n);
+  const listen = n.children
+    .filter((c) => c.d.name === 'listen')
+    .map((c) => {
+      const l = parseListen(c.d.args);
+      return { raw: c.d.args.join(' '), port: l.port, address: l.address, udp: c.d.args.includes('udp') };
+    });
+  const proxyPass = n.children.find((c) => c.d.name === 'proxy_pass')?.d.args[0];
+  const upstream = proxyPass && upstreams.some((u) => u.context === 'stream' && u.name === proxyPass) ? proxyPass : undefined;
+  const reasons: string[] = [];
+  const file = config.files.get(n.file);
+  if (file && !file.utf8) reasons.push('file is not valid UTF-8');
+  const known = new Set(['listen', 'proxy_pass', 'proxy_timeout', 'proxy_connect_timeout', 'proxy_responses', 'proxy_protocol', 'ssl_preread', 'access_log', 'error_log']);
+  for (const c of n.children) if (!known.has(c.d.name)) reasons.push(`unrecognized directive "${c.d.name}" at line ${c.d.line}`);
+  return {
+    id,
+    listen,
+    ...(proxyPass ? { proxyPass } : {}),
+    ...(upstream ? { upstream } : {}),
+    source: ref(n),
+    managementLevel: file && !file.utf8 ? 'readonly' : reasons.length ? 'partial' : 'managed',
+    reasons,
+    ...(scopeKey ? { scopeKey } : {}),
+  };
 }
 
 interface Ctx {
@@ -213,6 +442,13 @@ interface Ctx {
   refs: ModelRefs;
   upstreams: Upstream[];
   inherited: { certificate?: string; key?: string; accessLog?: string; errorLog?: string };
+  keyOf: (n: ENode) => string | undefined;
+}
+
+function settingsAt(scope: Scope): Partial<Record<SiteSetting, EffectiveValue>> {
+  const out: Partial<Record<SiteSetting, EffectiveValue>> = {};
+  for (const name of SITE_SETTINGS) out[name] = resolveEffective(scope, name);
+  return out;
 }
 
 function ref(n: ENode): SourceRef {
@@ -253,7 +489,7 @@ function buildServer(n: ENode, enabled: boolean, ctx: Ctx): ServerBlock {
     }
   };
   visit(n.children);
-  for (const s of snippets) partial(`uses shared snippet ${s} (read-only)`);
+  for (const s of snippets) if (!STANDARD_INCLUDE.test(s)) partial(`uses shared snippet ${s} (read-only)`);
 
   if (file && /#\s*managed by certbot/i.test(file.text.slice(n.d.start, n.d.end))) partial('contains "# managed by Certbot" lines (kept as-is)');
 
@@ -307,6 +543,8 @@ function buildServer(n: ENode, enabled: boolean, ctx: Ctx): ServerBlock {
   ctx.refs.servers.set(id, n);
   const accessLog = find('access_log')?.d.args[0] ?? ctx.inherited.accessLog;
   const errorLog = find('error_log')?.d.args[0] ?? ctx.inherited.errorLog;
+  const scope = ctx.refs.scopes.get(n);
+  const scopeKey = ctx.keyOf(n);
 
   return {
     id,
@@ -327,6 +565,8 @@ function buildServer(n: ENode, enabled: boolean, ctx: Ctx): ServerBlock {
     type,
     managementLevel: level,
     reasons,
+    ...(scopeKey ? { scopeKey } : {}),
+    ...(scope ? { settings: settingsAt(scope) } : {}),
   };
 }
 
@@ -352,6 +592,7 @@ function buildRoute(loc: ENode, server: ENode, serverId: string, index: number, 
 
   const find = (name: string) => loc.children.find((c) => c.d.name === name);
   const proxyPass = find('proxy_pass') ?? null;
+  const fastcgi = find('fastcgi_pass')?.d.args[0];
   const redirect = parseReturn(find('return'));
   const root = find('root')?.d.args[0];
   const alias = find('alias')?.d.args[0];
@@ -364,13 +605,15 @@ function buildRoute(loc: ENode, server: ENode, serverId: string, index: number, 
     if (proxyPass.file !== server.file) reasons.push(`proxy_pass comes from ${proxyPass.file}`);
   }
 
-  const type: RouteType = target ? 'reverse_proxy' : redirect ? 'redirect' : root || alias || find('try_files') ? 'static' : 'other';
+  const type: RouteType = target ? 'reverse_proxy' : fastcgi ? 'php' : redirect ? 'redirect' : root || alias || find('try_files') ? 'static' : 'other';
   const editable =
     serverLevel !== 'readonly' && !!target && !target.hasVariables && !target.upstream && !!proxyPass && proxyPass.file === server.file && !nested &&
     match !== 'regex' && match !== 'regex_nocase';
 
   const id = `${serverId}.r${index}`;
   ctx.refs.routes.set(id, { location: loc, proxyPass, server });
+  const scope = ctx.refs.scopes.get(loc);
+  const scopeKey = ctx.keyOf(loc);
 
   return {
     id,
@@ -381,10 +624,13 @@ function buildRoute(loc: ENode, server: ENode, serverId: string, index: number, 
     ...(root ? { root } : {}),
     ...(alias ? { alias } : {}),
     ...(redirect ? { redirect } : {}),
+    ...(fastcgi ? { fastcgi } : {}),
     source: ref(loc),
     nested,
     editable,
     reasons,
+    ...(scopeKey ? { scopeKey } : {}),
+    ...(scope ? { settings: { values: settingsAt(scope), websocket: websocketStatus(scope) } } : {}),
   };
 }
 
@@ -548,12 +794,4 @@ function detectLayout(config: ParsedConfig): Layout {
   return layout;
 }
 
-/** Small stable string hash (FNV-1a), for ids. */
-export function hash(s: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(36);
-}
+export { hash } from './hash.js';

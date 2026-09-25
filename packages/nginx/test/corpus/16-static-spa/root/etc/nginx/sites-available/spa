@@ -1,0 +1,12 @@
+server {
+    listen 80;
+    server_name dashboard.example.com;
+    root /var/www/dashboard/dist;
+    index index.html;
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000/;
+    }
+}

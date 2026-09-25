@@ -303,6 +303,8 @@ function publicChange(c: InstanceType<typeof Change>) {
     restoreOf: c.restoreOf ? String(c.restoreOf) : undefined,
     confirmText: c.confirmText ?? undefined,
     kind: (c.request as { kind?: string } | undefined)?.kind,
+    impact: c.impact ?? undefined,
+    risk: c.risk ?? undefined,
     createdAt: (c as unknown as { createdAt: Date }).createdAt,
   };
 }

@@ -1,0 +1,9 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/spa": "/etc/nginx/sites-available/spa"
+  },
+  "expect": {
+    "websites": 1
+  }
+}

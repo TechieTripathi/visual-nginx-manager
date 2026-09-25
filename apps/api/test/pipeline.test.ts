@@ -1,0 +1,228 @@
+/**
+ * The change pipeline end to end on the TEST-ONLY simulated server (./fakehost). Needs a local
+ * MongoDB (database vnm_test_pipeline); skipped when none is running.
+ */
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import mongoose from 'mongoose';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { confDir, createFakeHost, destroyFakeHost, fake, reloads, siteFile, state } from './fakehost/fakehost.js';
+
+vi.mock('../src/ssh/sessions.js', async () => (await import('./fakehost/fakehost.js')).sessionsMock);
+vi.mock('../src/dns.js', () => ({
+  checkDomain: async (domain: string) => ({ domain, status: 'points-here', addresses: ['192.0.2.10'], serverAddresses: ['192.0.2.10'], message: `${domain} → 192.0.2.10 (this server).`, nameservers: null }),
+}));
+
+const sslDir = mkdtempSync(join(tmpdir(), 'vnmssl'));
+process.env.VNM_SSL_DIR = sslDir;
+const { config } = await import('../src/config.js');
+const { encrypt, setMasterKeyForTests } = await import('../src/crypto.js');
+const { Change, Server } = await import('../src/models.js');
+const { runChange } = await import('../src/pipeline.js');
+const { createChange, createHttpsChange, createRestore, createServiceChange, runDiscovery } = await import('../src/services.js');
+
+let mongoUp = true;
+let server: InstanceType<typeof Server>;
+const API = () => siteFile('api.lab.test.conf');
+
+beforeAll(async () => {
+  try {
+    await mongoose.connect('mongodb://127.0.0.1:27017/vnm_test_pipeline', { serverSelectionTimeoutMS: 1500 });
+  } catch {
+    mongoUp = false;
+  }
+  setMasterKeyForTests(randomBytes(32));
+});
+afterAll(async () => {
+  if (mongoUp) {
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  }
+  destroyFakeHost();
+  rmSync(sslDir, { recursive: true, force: true });
+});
+beforeEach(async (t) => {
+  if (!mongoUp) t.skip();
+  createFakeHost();
+  config.backupRoot = join(fake.root, 'backups');
+  config.letsencryptLive = process.env.VNM_LETSENCRYPT_LIVE!;
+  await mongoose.connection.dropDatabase();
+  server = await Server.create({ name: 'fake', host: '127.0.0.1', username: 'root', authType: 'password', secret: encrypt('x') });
+});
+
+type Model = { websites: { id: string; name: string }[]; servers: { domains: string[]; routes: { id: string; path: string }[] }[] };
+const discover = async () => (await runDiscovery(server as never)).model as Model;
+const site = async (name: string) => (await discover()).websites.find((w) => w.name === name)!;
+const route = async (domain: string, path: string) => (await discover()).servers.find((s) => s.domains.includes(domain))!.routes.find((r) => r.path === path)!;
+const apply = async (c: { _id: unknown }) => {
+  await runChange(String(c._id));
+  return (await Change.findById(c._id))!;
+};
+const proxyChange = async (port: number) => createChange(server as never, { kind: 'set-proxy-target', routeId: (await route('api.lab.test', '/')).id, target: { scheme: 'http', host: '127.0.0.1', port } });
+
+describe('pipeline: core safety', () => {
+  it('applies a change with backup, verified reload, and records impact and risk', async () => {
+    const before = readFileSync(API(), 'utf8');
+    const c = await proxyChange(4000);
+    expect(c.impact).toMatchObject({ scope: 'site', websites: [expect.objectContaining({ name: 'api.lab.test' })] });
+    expect(c.risk).toMatchObject({ level: 'medium' });
+    expect((c.expectedFacts as unknown[]).length).toBe(1);
+    const d = await apply(c);
+    expect(d.status, d.error ?? '').toBe('applied');
+    expect(readFileSync(API(), 'utf8')).toBe(before.replace('proxy_pass http://127.0.0.1:3000;', 'proxy_pass http://127.0.0.1:4000;'));
+    expect(readFileSync(join(d.backupDir!, 'files', API()), 'utf8')).toBe(before);
+    expect(reloads()).toEqual(['reload']);
+  });
+
+  it('never reloads when nginx -t fails, and restores the file byte-for-byte', async () => {
+    const before = readFileSync(API(), 'utf8');
+    const c = await proxyChange(4100);
+    writeFileSync(state('fail-test'), '127.0.0.1:4100');
+    const d = await apply(c);
+    expect(d.status).toBe('rolled-back');
+    expect(d.error).toContain('nginx -t failed');
+    expect(readFileSync(API(), 'utf8')).toBe(before);
+    expect(reloads()).toEqual([]);
+  });
+
+  it('rolls back and reloads again when a previously healthy site stops responding', async () => {
+    const before = readFileSync(API(), 'utf8');
+    const c = await proxyChange(4000);
+    writeFileSync(state('break-on-reload'), '');
+    const d = await apply(c);
+    expect(d.status).toBe('rolled-back');
+    expect(readFileSync(API(), 'utf8')).toBe(before);
+    expect(reloads()).toEqual(['reload', 'reload']);
+  });
+
+  it('refuses when the file changed after the preview (drift)', async () => {
+    const c = await proxyChange(4000);
+    writeFileSync(API(), readFileSync(API(), 'utf8') + '# edited by hand\n');
+    const d = await apply(c);
+    expect(d.status).toBe('failed');
+    expect(d.error).toContain('changed since the preview');
+    expect(reloads()).toEqual([]);
+  });
+
+  it('runs a change only once even if Apply is sent twice', async () => {
+    const c = await proxyChange(4000);
+    expect((await Promise.all([runChange(String(c._id)), runChange(String(c._id))])).sort()).toEqual([false, true]);
+    expect((await Change.findById(c._id))!.status).toBe('applied');
+    expect(reloads()).toEqual(['reload']);
+  });
+
+  it('reports rollback-failed when the restored config also fails nginx -t', async () => {
+    const c = await proxyChange(4100);
+    writeFileSync(state('fail-test'), 'proxy_pass');
+    const d = await apply(c);
+    expect(d.status).toBe('rollback-failed');
+    expect(reloads()).toEqual([]);
+  });
+
+  it('catches directive changes the preview did not show (generic facts check)', async () => {
+    const before = readFileSync(API(), 'utf8');
+    const c = await proxyChange(4000);
+    await Change.updateOne({ _id: c._id }, { expectedFacts: [] }); // pretend the preview promised nothing
+    const d = await apply(c);
+    expect(d.status).toBe('rolled-back');
+    expect(d.error).toContain('changes directives the preview did not show');
+    expect(readFileSync(API(), 'utf8')).toBe(before);
+    expect(reloads()).toEqual([]);
+  });
+});
+
+describe('pipeline: websites and routes', () => {
+  it('disables (link only) and restores', async () => {
+    const d = await apply(await createChange(server as never, { kind: 'disable-website', websiteId: (await site('api.lab.test')).id }));
+    expect(d.status, d.error ?? '').toBe('applied');
+    expect(existsSync(join(confDir(), 'sites-enabled/api.lab.test.conf'))).toBe(false);
+    expect(existsSync(API())).toBe(true);
+    await discover();
+    const r = await apply(await createRestore(server as never, String(d._id)));
+    expect(r.status, r.error ?? '').toBe('applied');
+    expect(lstatSync(join(confDir(), 'sites-enabled/api.lab.test.conf')).isSymbolicLink()).toBe(true);
+  });
+
+  it('enables a disabled site', async () => {
+    const d = await apply(await createChange(server as never, { kind: 'enable-website', websiteId: (await site('old.lab.test')).id }));
+    expect(d.status, d.error ?? '').toBe('applied');
+    expect(lstatSync(join(confDir(), 'sites-enabled/old.lab.test.conf')).isSymbolicLink()).toBe(true);
+  });
+
+  it('deletes a website (typed confirmation) and restores it byte-identical', async () => {
+    const before = readFileSync(siteFile('static.lab.test.conf'), 'utf8');
+    const c = await createChange(server as never, { kind: 'delete-website', websiteId: (await site('static.lab.test')).id });
+    expect(c.confirmText).toBe('static.lab.test');
+    const d = await apply(c);
+    expect(d.status, d.error ?? '').toBe('applied');
+    expect(existsSync(siteFile('static.lab.test.conf'))).toBe(false);
+    await discover();
+    const r = await apply(await createRestore(server as never, String(d._id)));
+    expect(r.status, r.error ?? '').toBe('applied');
+    expect(readFileSync(siteFile('static.lab.test.conf'), 'utf8')).toBe(before);
+  });
+
+  it('removes a route', async () => {
+    const d = await apply(await createChange(server as never, { kind: 'remove-route', routeId: (await route('app.lab.test', '/api/')).id }));
+    expect(d.status, d.error ?? '').toBe('applied');
+    expect(readFileSync(siteFile('app.lab.test.conf'), 'utf8')).not.toContain('location /api/');
+  });
+});
+
+describe('pipeline: Nginx service', () => {
+  it('stop, start, restart, reload — each verified; stop refused when already stopped', async () => {
+    await discover();
+    for (const action of ['stop', 'start', 'restart', 'reload'] as const) {
+      const d = await apply(await createServiceChange(server as never, action));
+      expect(d.status, `${action}: ${d.error ?? ''}`).toBe('applied');
+      expect(existsSync(state('stopped'))).toBe(action === 'stop');
+    }
+    writeFileSync(state('stopped'), '');
+    const d = await apply(await createServiceChange(server as never, 'stop'));
+    expect(d.status).toBe('failed');
+    expect(d.error).toContain('already stopped');
+  });
+});
+
+describe('pipeline: HTTPS', () => {
+  it("Let's Encrypt: challenge location → certbot --webroot --deploy-hook → 443 + redirect", async () => {
+    const d = await apply(await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'letsencrypt', email: 'ops@example.com', redirect: true }));
+    expect(d.status, d.error ?? '').toBe('applied');
+    const args = readFileSync(state('certbot-args'), 'utf8');
+    expect(args).toContain('certonly --webroot -w /var/www/vnm-acme --cert-name api.lab.test -d api.lab.test');
+    expect(args).toContain('--deploy-hook systemctl reload nginx');
+    const conf = readFileSync(API(), 'utf8');
+    expect(conf).toContain('listen 443 ssl;');
+    expect(conf).toContain('return 301 https://$host$request_uri;');
+  });
+
+  it('certbot failure leaves only the challenge location (partially applied); restore undoes it', async () => {
+    const before = readFileSync(API(), 'utf8');
+    writeFileSync(state('certbot-fail'), '');
+    const d = await apply(await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'letsencrypt', redirect: true }));
+    expect(d.status).toBe('partially-applied');
+    expect(readFileSync(API(), 'utf8')).toContain('/.well-known/acme-challenge/');
+    await discover();
+    const r = await apply(await createRestore(server as never, String(d._id)));
+    expect(r.status, r.error ?? '').toBe('applied');
+    expect(readFileSync(API(), 'utf8')).toBe(before);
+  });
+
+  it('own certificate: key 0600, never stored in plain text', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'vnmcert'));
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-keyout', `${tmp}/k`, '-out', `${tmp}/c`, '-days', '30', '-subj', '/CN=api.lab.test', '-addext', 'subjectAltName=DNS:api.lab.test'], { stdio: 'ignore' });
+    const key = readFileSync(`${tmp}/k`, 'utf8');
+    mkdirSync(sslDir, { recursive: true });
+    const c = await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', certificate: readFileSync(`${tmp}/c`, 'utf8'), privateKey: key, redirect: false });
+    const body = key.split('\n')[1]!;
+    expect(JSON.stringify(await mongoose.connection.db!.collection('changes').findOne({ _id: c._id }))).not.toContain(body);
+    const d = await apply(c);
+    expect(d.status, d.error ?? '').toBe('applied');
+    const keyPath = /ssl_certificate_key ([^;]+);/.exec(readFileSync(API(), 'utf8'))![1]!;
+    expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+    rmSync(tmp, { recursive: true, force: true });
+  });
+});

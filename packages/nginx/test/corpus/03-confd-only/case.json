@@ -1,0 +1,7 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {},
+  "expect": {
+    "websites": 2
+  }
+}

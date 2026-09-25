@@ -1,0 +1,13 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/api": "/etc/nginx/sites-available/api",
+    "/etc/nginx/sites-enabled/internal": "/etc/nginx/sites-available/internal"
+  },
+  "expect": {
+    "websites": 2,
+    "upstreamUsers": {
+      "api_backend": 2
+    }
+  }
+}

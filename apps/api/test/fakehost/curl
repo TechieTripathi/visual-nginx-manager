@@ -1,0 +1,2 @@
+#!/bin/sh
+if [ -f "$VNM_FAKE_ROOT/state/down" ]; then printf 000; else printf 200; fi

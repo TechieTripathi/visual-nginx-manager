@@ -1,0 +1,10 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/default": "/etc/nginx/sites-available/default"
+  },
+  "expect": {
+    "websites": 1,
+    "enabled": 1
+  }
+}

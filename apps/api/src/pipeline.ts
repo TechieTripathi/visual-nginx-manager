@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { analyze, applyFileChanges, sameDiff, semanticDiff, type ConfigFileInput, type DiffEntry, type FileChange, type NginxModel } from '@vnm/nginx';
+import { analyze, applyFileChanges, factsDiff, sameDiff, semanticDiff, type ConfigFileInput, type DiffEntry, type FactChange, type FileChange, type NginxModel } from '@vnm/nginx';
 import { decrypt } from './crypto.js';
 import { config } from './config.js';
 import { processInfo, readRemoteFiles, sha256, type NginxInfo, type SnapshotFile } from './discovery.js';
@@ -39,6 +39,8 @@ interface Ctx {
   prefix: string;
   /** File phases already applied and verified (for "partially applied"). */
   appliedPhases?: number;
+  /** Websites (ids) the impact analysis says this change affects. */
+  impactSites?: string[];
 }
 
 async function step(changeId: string, name: string, status: StepStatus, detail = '') {
@@ -133,7 +135,17 @@ export async function runChange(changeId: string): Promise<boolean> {
 
     const phases: Phase[] = (change.phases as Phase[] | undefined)?.length
       ? (change.phases as Phase[])
-      : [{ title: '', files: change.files as PlannedFile[], expected: change.expected as DiffEntry[], baseHashes: change.baseHashes as Record<string, string | null> }];
+      : [
+          {
+            title: '',
+            files: change.files as PlannedFile[],
+            expected: change.expected as DiffEntry[],
+            ...(change.expectedFacts ? { expectedFacts: change.expectedFacts as FactChange[] } : {}),
+            baseHashes: change.baseHashes as Record<string, string | null>,
+          },
+        ];
+    // Every website the change may affect is checked afterwards, not only the one it was made from.
+    c.impactSites = ((change.impact as { websites?: { id: string }[] } | undefined)?.websites ?? []).map((w) => w.id);
     const multi = phases.length > 1;
     let current: ConfigFileInput[] = (snapshot.files as SnapshotFile[]).filter((f) => !f.error).map((f) => ({ path: f.path, realPath: f.realPath, utf8: f.utf8, text: f.text }));
     let baseline: Baseline | null = null;
@@ -195,6 +207,8 @@ export interface Phase {
   title: string;
   files?: PlannedFile[];
   expected?: DiffEntry[];
+  /** Generic directive-level diff the phase must produce (G4, sees every directive). */
+  expectedFacts?: FactChange[];
   baseHashes?: Record<string, string | null>;
   /** Directories to create first (e.g. the ACME webroot, a certificate folder). */
   mkdirs?: { path: string; mode: '0700' | '0755' }[];
@@ -215,7 +229,7 @@ async function applyFilePhase(c: Ctx, phase: Phase, current: ConfigFileInput[], 
 
   try {
     await run(c, 'Write files', () => writeFiles(c));
-    await run(c, 'Verify written configuration', () => verifyOnDisk(c, current, phase.expected ?? []));
+    await run(c, 'Verify written configuration', () => verifyOnDisk(c, current, phase.expected ?? [], phase.expectedFacts));
     await run(c, 'Test configuration (nginx -t)', () => nginxTest(c));
   } catch (e) {
     // Nothing was reloaded: restore the files and prove the restored config is valid.
@@ -358,7 +372,7 @@ async function writeFiles(ctx: Ctx) {
 }
 
 /** G4 after writing: the bytes on disk are what we planned, and they mean what the preview said. */
-async function verifyOnDisk(ctx: Ctx, current: ConfigFileInput[], expected: DiffEntry[]) {
+async function verifyOnDisk(ctx: Ctx, current: ConfigFileInput[], expected: DiffEntry[], expectedFacts?: FactChange[]) {
   const written = ctx.files.filter((f) => !f.delete);
   const disk = await readRemoteFiles(ctx.remote, written.map((f) => f.path), true);
   for (const f of written) {
@@ -372,6 +386,9 @@ async function verifyOnDisk(ctx: Ctx, current: ConfigFileInput[], expected: Diff
   const after = analyze({ mainPath, files: applyFileChanges(current, configOnly(ctx.files)) });
   const actual = semanticDiff(before.model, after.model);
   if (!sameDiff(actual, expected)) throw new StepFailed('The written configuration does not match the previewed change.');
+  if (expectedFacts && JSON.stringify(factsDiff(before.config, after.config)) !== JSON.stringify(expectedFacts)) {
+    throw new StepFailed('The written configuration changes directives the preview did not show.');
+  }
   ctx.afterModel = after.model;
   return { detail: 'files on disk match the preview' };
 }
@@ -501,7 +518,10 @@ async function healthChecks(ctx: Ctx, baseline: Baseline): Promise<{ value: Heal
   // Servers this change touched, as they are after the change (none, for a delete or disable).
   const touched = touchedPaths(ctx.files);
   const hit = (s: { realFile: string; source: { file: string } }) => touched.has(s.realFile) || touched.has(s.source.file);
-  const changedDomains = new Set(ctx.afterModel!.servers.filter(hit).flatMap((s) => s.domains));
+  const changedDomains = new Set([
+    ...ctx.afterModel!.servers.filter(hit).flatMap((s) => s.domains),
+    ...ctx.afterModel!.websites.filter((w) => ctx.impactSites?.includes(w.id)).flatMap((w) => w.domains),
+  ]);
   const changed = probesFor(ctx.afterModel!, changedDomains).probes;
   // Websites the change removes or disables are expected to stop; they don't count as "broken".
   const intended = new Set((ctx.beforeModel?.servers ?? []).filter(hit).flatMap((s) => s.domains));

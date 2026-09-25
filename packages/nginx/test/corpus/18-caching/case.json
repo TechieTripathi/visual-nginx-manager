@@ -1,0 +1,10 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {},
+  "expect": {
+    "websites": 2,
+    "cacheUsers": {
+      "app_cache": 1
+    }
+  }
+}

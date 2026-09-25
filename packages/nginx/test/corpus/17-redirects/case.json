@@ -1,0 +1,10 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/old": "/etc/nginx/sites-available/old",
+    "/etc/nginx/sites-enabled/rewrite": "/etc/nginx/sites-available/rewrite"
+  },
+  "expect": {
+    "websites": 2
+  }
+}

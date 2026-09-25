@@ -1,0 +1,9 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {},
+  "expect": {
+    "websites": 1,
+    "streams": 1,
+    "streamUpstreams": 1
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/secure": "/etc/nginx/sites-available/secure"
+  },
+  "expect": {
+    "websites": 1,
+    "https": 1,
+    "httpToHttps": 1
+  }
+}
