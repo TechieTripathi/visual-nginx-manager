@@ -1,10 +1,46 @@
+# Dependencies and build output
 node_modules/
 dist/
+*.tsbuildinfo
+.vite/
+.eslintcache
+
+# Tests
 coverage/
+test-results/
+playwright-report/
+
+# Logs
 *.log
+npm-debug.log*
+
+# Settings: only the template is committed
 .env
 .env.*
 !.env.example
-# local secrets
+
+# Local secrets: keys, certificates, credential stores
 secrets/
-.vite/
+*.key
+*.pem
+*.pfx
+*.p12
+master.key
+
+# Local MongoDB data and backups
+mongo-data/
+backups/
+
+# Editors and OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings
+.claude/settings.local.json
+
+docs/ui-layout-patterns.md

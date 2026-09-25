@@ -1,0 +1,32 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security issue?** Don't file it here. See SECURITY.md.
+        Remove real hostnames, IP addresses and credentials from anything you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant Nginx config (anonymised)
+      render: nginx
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: VNM commit, Node version, server OS, and Nginx version (nginx -v)
