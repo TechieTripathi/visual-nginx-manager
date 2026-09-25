@@ -36,6 +36,18 @@ const serverInput = z.object({
   password: z.string().max(1024).optional(),
 });
 
+/** Edits: every field optional and no defaults, so an omitted field is left as it is (never reset). */
+const serverUpdate = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  host: hostName.optional(),
+  port: z.coerce.number().int().min(1).max(65535).optional(),
+  username: z.string().trim().min(1).max(64).regex(/^[a-z_][a-z0-9_.-]*\$?$/i, 'invalid username').optional(),
+  authType: z.enum(['key', 'password']).optional(),
+  privateKey: z.string().max(20_000).optional(),
+  passphrase: z.string().max(1024).optional(),
+  password: z.string().max(1024).optional(),
+});
+
 async function loadServer(id: string): Promise<ServerDoc> {
   if (!/^[a-f0-9]{24}$/.test(id)) throw new HttpError(404, 'Server not found');
   const s = (await Server.findById(id)) as ServerDoc | null;
@@ -43,7 +55,7 @@ async function loadServer(id: string): Promise<ServerDoc> {
   return s;
 }
 
-function credentials(body: z.infer<typeof serverInput> | Partial<z.infer<typeof serverInput>>) {
+function credentials(body: z.infer<typeof serverInput> | z.infer<typeof serverUpdate>) {
   if (body.authType === 'key') {
     if (!body.privateKey) throw new HttpError(400, 'A private key is required.');
     const problem = checkPrivateKey(body.privateKey, body.passphrase || undefined);
@@ -89,7 +101,7 @@ api.patch(
   '/servers/:id',
   h(async (req, res) => {
     const s = await loadServer(String(req.params.id));
-    const body = serverInput.partial().parse(req.body);
+    const body = serverUpdate.parse(req.body);
     const update: Record<string, unknown> = {};
     for (const k of ['name', 'host', 'port', 'username'] as const) if (body[k] !== undefined) update[k] = body[k];
     // A different address is a different machine: its host key must be confirmed again.

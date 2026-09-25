@@ -5,10 +5,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api } from '../api';
 import { ConnectionPanel } from '../components/ConnectionPanel';
+import { EditConnection } from '../components/EditConnection';
 import { ErrorText, Modal, PageHeader } from '../components/app';
 import { useServer } from './ServerLayout';
 
-/** Connection checks, host key, sudo password — and removing the server from VNM. */
+/** Connection checks, host key, sudo password, editing the connection — and removing the server from VNM. */
 export function ConnectionPage() {
   const { id, server: s, onConnectionReady } = useServer();
   const nav = useNavigate();
@@ -25,8 +26,9 @@ export function ConnectionPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader level={2} title="Connection" description="Check that VNM can reach this server, and what it is allowed to do there." />
+      <PageHeader level={2} title="Connection" description="Check that VNM can reach this server, what it is allowed to do there, and edit how it connects." />
       <ConnectionPanel server={s} autoTest={!s.hostKey} onReady={onConnectionReady} />
+      <EditConnection server={s} />
 
       <section className="rounded-lg border border-red-200 bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
