@@ -228,6 +228,8 @@ api.get(
       privilege: session?.privilege ?? s.privilege,
       environment: snap.environment ?? null,
       certificates: certificatesView(snap),
+      // False for discoveries made before VNM read certificates and logs: the UI asks for a Refresh.
+      observed: snap.certificates !== undefined && snap.certificates !== null,
       logs: logSources(snap),
     });
   }),

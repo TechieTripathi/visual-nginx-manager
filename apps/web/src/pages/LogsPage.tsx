@@ -129,7 +129,12 @@ export function LogsPage() {
         }
       />
       <ErrorText error={sources.error} />
-      {sources.data && list.length === 0 && <EmptyState title="No log files found">The configuration doesn't write to any log file (or uses syslog).</EmptyState>}
+      {sources.data && list.length === 0 &&
+        (snap.observed ? (
+          <EmptyState title="No log files found">The configuration doesn't write to any log file (or uses syslog).</EmptyState>
+        ) : (
+          <EmptyState title="Logs haven't been listed yet">The last discovery ran before VNM listed log files. Click Refresh at the top of the page (read-only).</EmptyState>
+        ))}
 
       {list.length > 0 && (
         <Panel>
