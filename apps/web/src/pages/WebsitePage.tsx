@@ -34,6 +34,8 @@ export function WebsitePage() {
           ← Back to server
         </Link>
         <h1 className="mt-1 text-xl font-semibold">{w.name}</h1>
+        {w.isDefault && <p className="text-sm text-slate-600">Catch-all site: Nginx sends it any request whose domain no other site claims, including requests to the server's IP.</p>}
+        <p className="font-mono text-xs text-slate-500">{(w.sourceFiles ?? []).join(', ')}</p>
         <div className="mt-2 flex flex-wrap gap-2">
           <Badge tone={w.enabled ? 'green' : 'slate'}>{w.enabled ? 'Enabled' : 'Disabled'}</Badge>
           <Badge tone={levelTone[w.managementLevel]}>Management: {levelLabel[w.managementLevel]}</Badge>

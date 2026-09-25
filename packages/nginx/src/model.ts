@@ -83,6 +83,12 @@ export interface Website {
   serverIds: string[];
   /** Short description of where `/` goes, e.g. "127.0.0.1:3000" or "/var/www/site". */
   target?: string;
+  /** True for a catch-all site (server_name `_`, empty, or none): it answers any domain or IP. */
+  isDefault: boolean;
+  /** Other proxied paths besides the main target, e.g. "/api/ → 127.0.0.1:8000". */
+  proxyRoutes: string[];
+  /** Files the website's server blocks come from. */
+  sourceFiles: string[];
 }
 
 export interface Upstream {
@@ -138,6 +144,24 @@ const KNOWN = new Set([
   'include', 'try_files', 'client_max_body_size', 'expires', 'add_header', 'gzip', 'charset', 'alias', 'http2',
   'autoindex', 'error_page', 'server_tokens', 'keepalive_timeout',
 ]);
+
+/**
+ * Directive families that only tune behaviour (compression, timeouts, buffers, headers, access rules).
+ * VNM never edits them, so they don't make a block "partially managed". Routing directives it does not
+ * model (fastcgi_pass, uwsgi_pass, grpc_pass, rewrite, set, map, lua…) are deliberately not listed.
+ */
+const SAFE_FAMILIES =
+  /^(gzip(_\w+)?|proxy_(?!pass$)\w+|ssl_\w+|client_\w+|keepalive_\w+|send_timeout|sendfile(_\w+)?|tcp_\w+|types_\w+|default_type|etag|if_modified_since|server_name_in_redirect|port_in_redirect|absolute_redirect|log_not_found|log_subrequest|open_file_cache(_\w+)?|limit_rate(_after)?|add_trailer|source_charset|override_charset|allow|deny|auth_basic(_user_file)?|satisfy|internal|resolver(_timeout)?|reset_timedout_connection|large_client_header_buffers|http2_\w+|recursive_error_pages|output_buffers|postpone_output|directio|aio)$/;
+
+const isKnown = (name: string) => KNOWN.has(name) || SAFE_FAMILIES.test(name);
+
+/** Certbot's HTTP → HTTPS redirect: `if ($host = example.com) { return 301 https://$host$request_uri; }` */
+function certbotRedirect(n: ENode): { code: number; url: string } | undefined {
+  if (n.d.name !== 'if' || !/^\(\$host = [^\s()]+\)$/.test(n.d.args.join(' '))) return undefined;
+  const only = n.children.length === 1 ? n.children[0] : undefined;
+  const r = only?.d.name === 'return' ? parseReturn(only) : undefined;
+  return r && r.url.startsWith('https://') ? r : undefined;
+}
 
 export function buildModel(config: ParsedConfig): { model: NginxModel; refs: ModelRefs } {
   const refs: ModelRefs = { servers: new Map(), routes: new Map() };
@@ -219,8 +243,12 @@ function buildServer(n: ENode, enabled: boolean, ctx: Ctx): ServerBlock {
   const visit = (nodes: ENode[]) => {
     for (const c of nodes) {
       if (!own(c)) snippets.add(c.file);
+      if (certbotRedirect(c)) {
+        partial(`Certbot HTTP → HTTPS redirect at line ${c.d.line} (kept as-is)`);
+        continue;
+      }
       if (c.d.name === 'if') partial(`uses "if" at ${c.file}:${c.d.line}`);
-      else if (!KNOWN.has(c.d.name) && own(c)) partial(`unrecognized directive "${c.d.name}" at line ${c.d.line}`);
+      else if (!isKnown(c.d.name) && own(c)) partial(`unrecognized directive "${c.d.name}" at line ${c.d.line}`);
       visit(c.children);
     }
   };
@@ -247,7 +275,7 @@ function buildServer(n: ENode, enabled: boolean, ctx: Ctx): ServerBlock {
       ? { certificate: ctx.inherited.certificate, ...(ctx.inherited.key ? { key: ctx.inherited.key } : {}), inherited: true }
       : { inherited: false };
 
-  const redirect = parseReturn(find('return'));
+  const redirect = parseReturn(find('return')) ?? children.map(certbotRedirect).find(Boolean);
   const routes: Route[] = [];
   const walkLocations = (nodes: ENode[], nested: boolean) => {
     for (const c of nodes.filter((x) => x.d.name === 'location')) {
@@ -445,7 +473,8 @@ export function groupWebsites(servers: ServerBlock[]): Website[] {
   return [...groups.values()].map((members) => {
     const domains = [...new Set(members.flatMap((m) => m.domains))];
     const exact = domains.filter(isExactName);
-    const name = exact.find((d) => !d.startsWith('www.')) ?? exact[0] ?? domains[0] ?? '(default server)';
+    const isDefault = exact.length === 0 && domains.every((d) => d === '_' || d === '');
+    const name = exact.find((d) => !d.startsWith('www.')) ?? exact[0] ?? (isDefault ? 'Default site' : domains[0]!);
     const content = members.filter((m) => m.type !== 'redirect');
     const primary = content.find((m) => m.listen.some((l) => l.ssl)) ?? content[0] ?? members[0]!;
     const https = members.some((m) => m.listen.some((l) => l.ssl));
@@ -467,6 +496,16 @@ export function groupWebsites(servers: ServerBlock[]): Website[] {
       managementLevel: members.map((m) => m.managementLevel).sort((a, b) => rank[b] - rank[a])[0]!,
       serverIds: members.map((m) => m.id),
       ...(target ? { target } : {}),
+      isDefault,
+      proxyRoutes: [
+        ...new Set(
+          content
+            .flatMap((m) => m.routes)
+            .filter((r) => r.target && !(primary.type === 'reverse_proxy' && r === root))
+            .map((r) => `${r.path} → ${r.target!.raw.replace(/^https?:\/\//, '')}`),
+        ),
+      ],
+      sourceFiles: [...new Set(members.map((m) => m.source.file))],
     };
   });
 }

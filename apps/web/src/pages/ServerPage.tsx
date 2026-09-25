@@ -161,15 +161,29 @@ export function ServerPage() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {model.websites.map((w) => (
-                      <tr key={w.id} className="hover:bg-slate-50">
+                      <tr key={w.id} className="align-top hover:bg-slate-50">
                         <td className="py-2 pr-3">
                           <Link to={`/servers/${id}/websites/${w.id}`} className="font-medium text-emerald-800 hover:underline">
                             {w.name}
                           </Link>
-                          {w.domains.length > 1 && <div className="text-xs text-slate-500">+ {w.domains.filter((d) => d !== w.name).join(', ')}</div>}
+                          {w.isDefault && <div className="text-xs text-slate-500">Catch-all: answers any domain or IP that no other site claims</div>}
+                          {!w.isDefault && w.domains.length > 1 && <div className="text-xs text-slate-500">+ {w.domains.filter((d) => d !== w.name).join(', ')}</div>}
+                          {(!w.enabled || model.websites.filter((x) => x.name === w.name).length > 1) && (
+                            <div className="font-mono text-xs text-slate-500">{(w.sourceFiles ?? []).map((f) => f.split('/').pop()).join(', ')}</div>
+                          )}
                         </td>
-                        <td className="pr-3">{typeLabel[w.type]}</td>
-                        <td className="max-w-56 truncate pr-3 font-mono text-xs">{w.target ?? '—'}</td>
+                        <td className="pr-3">
+                          {typeLabel[w.type]}
+                          {w.type !== 'reverse_proxy' && (w.proxyRoutes ?? []).length > 0 && <span className="text-slate-500"> + proxy</span>}
+                        </td>
+                        <td className="max-w-72 pr-3 font-mono text-xs">
+                          <div className="truncate">{w.target ?? '—'}</div>
+                          {(w.proxyRoutes ?? []).map((r) => (
+                            <div key={r} className="truncate text-slate-500">
+                              {r}
+                            </div>
+                          ))}
+                        </td>
                         <td className="pr-3">{w.https ? (w.httpToHttps ? 'Yes + redirect' : 'Yes') : 'No'}</td>
                         <td className="pr-3">
                           <Badge tone={w.enabled ? 'green' : 'slate'}>{w.enabled ? 'Enabled' : 'Disabled'}</Badge>

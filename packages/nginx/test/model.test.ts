@@ -88,6 +88,86 @@ describe('grouping and issues', () => {
   });
 });
 
+describe('a real-world layout: catch-all site, Certbot HTTPS site, backup copy', () => {
+  const docha = `server {
+    listen 80;
+    listen [::]:80;
+    server_name _;
+    root /opt/docha/app/dashboard/dist;
+    gzip on;
+    gzip_types text/css application/javascript;
+    gzip_min_length 1024;
+    location / { try_files $uri $uri/ /index.html; }
+    location /api/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host $host; }
+}
+`;
+  const email = `server {
+    server_name email.example.com;
+    root /var/www/email;
+    location / { try_files $uri /index.html; }
+    location /api/ { proxy_pass http://127.0.0.1:8000; }
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/email.example.com/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/email.example.com/privkey.pem; # managed by Certbot
+}
+server {
+    if ($host = email.example.com) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+    listen 80;
+    server_name email.example.com;
+    return 404; # managed by Certbot
+}
+`;
+  const main = `events {}\nhttp {\n    include /etc/nginx/sites-enabled/*;\n}\n`;
+  const { model } = analyze({
+    mainPath: '/etc/nginx/nginx.conf',
+    files: [
+      { path: '/etc/nginx/nginx.conf', text: main },
+      { path: '/etc/nginx/sites-available/docha', text: docha },
+      { path: '/etc/nginx/sites-enabled/docha', realPath: '/etc/nginx/sites-available/docha', text: docha },
+      { path: '/etc/nginx/sites-available/email', text: email },
+      { path: '/etc/nginx/sites-enabled/email', realPath: '/etc/nginx/sites-available/email', text: email },
+      { path: '/etc/nginx/sites-available/email.bak-20260814', text: email },
+      { path: '/etc/nginx/sites-available/default', text: 'server {\n    listen 80 default_server;\n    server_name _;\n    root /var/www/html;\n}\n' },
+    ],
+  });
+  const live = model.websites.filter((w) => w.enabled);
+
+  it('names the catch-all site "Default site" and shows its API proxy', () => {
+    const d = live.find((w) => w.isDefault)!;
+    expect(d).toMatchObject({ name: 'Default site', type: 'static', target: '/opt/docha/app/dashboard/dist', proxyRoutes: ['/api/ → 127.0.0.1:8000'] });
+  });
+
+  it('treats gzip_* and proxy_* tuning directives as understood', () => {
+    const d = live.find((w) => w.isDefault)!;
+    expect(d.managementLevel).toBe('managed');
+  });
+
+  it('recognises the Certbot HTTP → HTTPS redirect', () => {
+    const e = live.find((w) => w.name === 'email.example.com')!;
+    expect(e).toMatchObject({ https: true, httpToHttps: true, type: 'static', proxyRoutes: ['/api/ → 127.0.0.1:8000'] });
+    const port80 = model.servers.find((s) => s.enabled && s.listen.some((l) => l.port === 80) && s.domains.includes('email.example.com'))!;
+    expect(port80).toMatchObject({ type: 'redirect', httpsRedirect: true });
+    expect(port80.reasons.join()).toContain('Certbot HTTP → HTTPS redirect');
+    expect(port80.reasons.join()).not.toContain('uses "if"');
+  });
+
+  it('keeps the disabled backup and stock default apart, with their files', () => {
+    const disabled = model.websites.filter((w) => !w.enabled);
+    expect(disabled.map((w) => w.sourceFiles[0]).sort()).toEqual(['/etc/nginx/sites-available/default', '/etc/nginx/sites-available/email.bak-20260814']);
+    expect(disabled.find((w) => w.isDefault)!.name).toBe('Default site');
+  });
+
+  it('still flags real routing constructs it does not model', () => {
+    const m = analyze({
+      mainPath: '/n.conf',
+      files: [{ path: '/n.conf', text: 'http { server { server_name a.com; location ~ \\.php$ { fastcgi_pass unix:/run/php.sock; } } }' }],
+    }).model;
+    expect(m.servers[0]!.reasons.join()).toContain('unrecognized directive "fastcgi_pass"');
+  });
+});
+
 describe('parsers for listen and proxy_pass', () => {
   it.each([
     [['80'], { port: 80, address: null, ipv6: false }],
