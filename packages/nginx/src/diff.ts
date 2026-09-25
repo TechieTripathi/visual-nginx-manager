@@ -9,7 +9,7 @@ export interface DiffEntry {
   after?: string;
 }
 
-function serverKey(s: ServerBlock): string {
+export function serverKey(s: ServerBlock): string {
   const ports = [...new Set(s.listen.map((l) => l.port ?? l.address))].sort().join(',');
   return `${s.realFile} ${[...s.domains].sort().join(',') || '_'} :${ports}${s.enabled ? '' : ' (disabled)'}`;
 }

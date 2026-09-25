@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { api, type ChangeInfo, type ChangeStatus, type Step } from '../api';
-import { Alert, Badge, Button, ErrorText } from './ui';
+import { Alert, Badge, Button, ErrorText, Input } from './ui';
 
 export const statusView: Record<ChangeStatus, { label: string; tone: 'green' | 'amber' | 'red' | 'slate' | 'blue' }> = {
   previewed: { label: 'Preview', tone: 'blue' },
@@ -72,6 +72,7 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
   const [showDiff, setShowDiff] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState('');
 
   const running = change.status === 'running';
   const finished = !['previewed', 'running'].includes(change.status);
@@ -118,7 +119,7 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
     setBusy(true);
     setError(null);
     try {
-      await api.post(`/changes/${change.id}/apply`);
+      await api.post(`/changes/${change.id}/apply`, change.confirmText ? { confirm } : {});
       setChange({ ...change, status: 'running' });
     } catch (e) {
       setError(e);
@@ -135,6 +136,7 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
         <div className="mt-0.5 font-medium">{change.summary}</div>
       </div>
 
+      {change.files.length > 0 && (
       <div>
         <div className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Files</div>
         <ul className="mt-1 space-y-0.5 font-mono text-xs">
@@ -147,6 +149,7 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
         </ul>
         <p className="mt-1 text-xs text-slate-500">Other configuration: no changes.</p>
       </div>
+      )}
 
       {change.warnings.map((w) => (
         <Alert key={w} tone="amber">
@@ -154,12 +157,14 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
         </Alert>
       ))}
 
-      <div>
-        <Button variant="ghost" onClick={() => setShowDiff(!showDiff)} aria-expanded={showDiff}>
-          {showDiff ? '▾ Hide diff' : '▸ Show diff'}
-        </Button>
-        {showDiff && <Diff text={change.diff} />}
-      </div>
+      {change.diff && (
+        <div>
+          <Button variant="ghost" onClick={() => setShowDiff(!showDiff)} aria-expanded={showDiff}>
+            {showDiff ? '▾ Hide diff' : '▸ Show diff'}
+          </Button>
+          {showDiff && <Diff text={change.diff} />}
+        </div>
+      )}
 
       {steps.length > 0 && (
         <div className="rounded-md bg-slate-50 p-3 ring-1 ring-slate-200">
@@ -169,7 +174,7 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
 
       {finished && (
         <Alert tone={v.tone === 'green' ? 'green' : v.tone === 'red' ? 'red' : 'amber'} title={v.label}>
-          {change.status === 'applied' && 'The change is live and every check passed.'}
+          {change.status === 'applied' && (change.kind === 'service' ? 'Done. Every check passed.' : 'The change is live and every check passed.')}
           {change.status === 'applied-with-warnings' && 'The change is live. Review the warnings above; you can restore it from History.'}
           {change.status === 'rolled-back' && <>A check failed, so VNM restored your previous configuration. {change.error}</>}
           {change.status === 'failed' && <>Nothing was applied. {change.error}</>}
@@ -183,11 +188,24 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
 
       <ErrorText error={error} />
 
+      {change.status === 'previewed' && change.confirmText && (
+        <label className="block text-sm">
+          Type <span className="font-mono font-semibold">{change.confirmText}</span> to confirm
+          <Input value={confirm} onChange={(e) => setConfirm(e.target.value)} className="mt-1 max-w-sm" autoComplete="off" />
+        </label>
+      )}
+
       {change.status === 'previewed' && (
         <div className="flex justify-end gap-2">
           <Button onClick={() => api.post(`/changes/${change.id}/cancel`).then(() => onClose?.())}>Cancel</Button>
-          <Button variant="primary" onClick={apply} busy={busy} disabled={!canWrite} title={canWrite ? '' : 'Read-only connection'}>
-            Apply change
+          <Button
+            variant={change.confirmText ? 'danger' : 'primary'}
+            onClick={apply}
+            busy={busy}
+            disabled={!canWrite || (!!change.confirmText && confirm !== change.confirmText)}
+            title={canWrite ? '' : 'Read-only connection'}
+          >
+            {change.kind === 'service' ? change.summary.split(' on ')[0] : 'Apply change'}
           </Button>
         </div>
       )}

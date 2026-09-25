@@ -28,9 +28,10 @@ export const latestSnapshot = (serverId: Types.ObjectId) => Snapshot.findOne({ s
 
 function unifiedDiff(files: PlannedFile[]): string {
   return files
-    .map((f) =>
-      createTwoFilesPatch(f.before === null ? '/dev/null' : f.path, f.delete ? '/dev/null' : f.path, f.before ?? '', f.delete ? '' : f.after, '', '', { context: 3 }),
-    )
+    .map((f) => {
+      if (f.linkOnly) return `# ${f.delete ? 'Remove' : 'Create'} symlink ${f.symlink?.link} -> ${f.symlink?.target}\n# (the file itself is not changed)\n`;
+      return createTwoFilesPatch(f.before === null ? '/dev/null' : f.path, f.delete ? '/dev/null' : f.path, f.before ?? '', f.delete ? '' : f.after, '', '', { context: 3 });
+    })
     .join('\n');
 }
 
@@ -53,14 +54,18 @@ export async function createChange(server: ServerDoc, request: ChangeRequest) {
   if (!snap?.model) throw new NotReady('Run discovery first.');
   const analysis = analysisFromSnapshot(snap as never);
   const plan = planChange(analysis, request);
-  const files: PlannedFile[] = plan.changes.map((c) => ({ path: c.path, before: c.before, after: c.after, ...(c.symlink ? { symlink: c.symlink } : {}) }));
+  const files: PlannedFile[] = plan.changes;
 
   const session = await getSession(server);
   const warnings = [...plan.warnings];
   if (!session.remote.canWrite) warnings.push('This connection is read-only: you can preview, but not apply.');
-  const target = request.target;
-  const listening = (snap.ports as { port: number }[] | null)?.some((l) => l.port === target.port);
-  if (['127.0.0.1', 'localhost', '[::1]'].includes(target.host) && !listening) warnings.push(`Nothing is currently listening on ${target.host}:${target.port}.`);
+  if ('target' in request) {
+    const target = request.target;
+    const listening = (snap.ports as { port: number }[] | null)?.some((l) => l.port === target.port);
+    if (['127.0.0.1', 'localhost', '[::1]'].includes(target.host) && !listening) warnings.push(`Nothing is currently listening on ${target.host}:${target.port}.`);
+  }
+  // Deleting a live website needs its name typed on Apply (checked again by the API).
+  const confirmText = request.kind === 'delete-website' ? (analysis.model.websites.find((w) => w.id === request.websiteId)?.name ?? '') : undefined;
   if (request.kind === 'create-reverse-proxy') {
     const dns = await domainCheck(server, request.domain);
     if (dns.status !== 'points-here') warnings.push(`DNS: ${dns.message}`);
@@ -78,6 +83,36 @@ export async function createChange(server: ServerDoc, request: ChangeRequest) {
     files,
     expected: plan.expected,
     baseHashes: baseHashes(files),
+    ...(confirmText ? { confirmText } : {}),
+  });
+}
+
+export type ServiceAction = 'reload' | 'restart' | 'start' | 'stop';
+
+const SERVICE_TEXT: Record<ServiceAction, { summary: string; warning: string }> = {
+  reload: { summary: 'Reload Nginx', warning: 'Applies the configuration on disk without dropping connections. nginx -t runs first.' },
+  restart: { summary: 'Restart Nginx', warning: 'Restart stops and starts Nginx: every website on this server is briefly unavailable. nginx -t runs first.' },
+  start: { summary: 'Start Nginx', warning: 'Starts Nginx with the configuration on disk. nginx -t runs first.' },
+  stop: { summary: 'Stop Nginx', warning: 'Stop takes EVERY website on this server offline until Nginx is started again.' },
+};
+
+/** FR-1301/1302: a service action is recorded and run like a change, without file edits. */
+export async function createServiceChange(server: ServerDoc, action: ServiceAction) {
+  const snap = await latestSnapshot(server._id);
+  if (!snap?.nginx) throw new NotReady('Run discovery first.');
+  if (!(snap.nginx as NginxInfo).installed) throw new ChangeRefused('Nginx is not installed on this server.');
+  const t = SERVICE_TEXT[action];
+  return Change.create({
+    serverId: server._id,
+    snapshotId: snap._id,
+    request: { kind: 'service', action },
+    summary: `${t.summary} on ${server.name}`,
+    diff: '',
+    warnings: [t.warning],
+    files: [],
+    expected: [],
+    baseHashes: {},
+    ...(action === 'stop' || action === 'restart' ? { confirmText: server.name } : {}),
   });
 }
 
@@ -98,15 +133,17 @@ export async function createRestore(server: ServerDoc, originalId: string) {
   const snap = await latestSnapshot(server._id);
   if (!snap?.model) throw new NotReady('Run discovery first.');
 
+  if ((original.request as { kind?: string })?.kind === 'service') throw new ChangeRefused('Nginx start/stop actions are not restored; use the Nginx controls instead.');
+  const extra = (f: PlannedFile) => ({ ...(f.symlink ? { symlink: f.symlink } : {}), ...(f.linkOnly ? { linkOnly: true } : {}) });
   const files: PlannedFile[] = (original.files as PlannedFile[]).map((f) => {
-    if (f.before === null) return { path: f.path, before: f.after, after: '', delete: true, ...(f.symlink ? { symlink: f.symlink } : {}) };
-    if (f.delete) return { path: f.path, before: null, after: f.before, ...(f.symlink ? { symlink: f.symlink } : {}) };
+    if (f.before === null) return { path: f.path, before: f.after, after: '', delete: true, ...extra(f) };
+    if (f.delete) return { path: f.path, before: null, after: f.before, ...extra(f) };
     return { path: f.path, before: f.after, after: f.before };
   });
 
   const snapFiles = snap.files as unknown as SnapshotFile[];
   for (const f of files.filter((f) => f.before !== null)) {
-    const current = snapFiles.find((s) => s.realPath === f.path);
+    const current = snapFiles.find((s) => s.realPath === f.path) ?? snapFiles.find((s) => s.path === f.path);
     if (!current || current.text !== f.before) throw new ChangeRefused(`${f.path} has changed since that change was applied, so it can't be restored automatically.`);
   }
 

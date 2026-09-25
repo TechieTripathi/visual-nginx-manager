@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { api, type ServerInfo, type SnapshotInfo } from '../api';
+import { api, type ChangeInfo, type ServerInfo, type ServiceAction, type SnapshotInfo } from '../api';
+import { ActionButton } from '../components/ActionButton';
 import { ConnectionPanel } from '../components/ConnectionPanel';
 import { HistoryTab } from '../components/HistoryTab';
 import { TargetChange } from '../components/TargetForm';
@@ -90,6 +91,19 @@ export function ServerPage() {
                   </div>
                   <div className="text-slate-500">{snap.files.filter((f) => f.loaded).length} config files · {snap.nginx.serviceManager}</div>
                   <div className="font-mono text-xs text-slate-500">{snap.nginx.confPath}</div>
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    {(snap.nginx.running ? (['reload', 'restart', 'stop'] as ServiceAction[]) : (['start'] as ServiceAction[])).map((a) => (
+                      <ActionButton
+                        key={a}
+                        label={a[0]!.toUpperCase() + a.slice(1)}
+                        title={`${a[0]!.toUpperCase() + a.slice(1)} Nginx`}
+                        variant={a === 'stop' ? 'danger' : 'secondary'}
+                        canWrite={canWrite}
+                        create={() => api.post<ChangeInfo>(`/servers/${id}/service`, { action: a })}
+                      />
+                    ))}
+                  </div>
+                  <p className="text-xs text-slate-500">Reload applies config without dropping connections. Restart briefly interrupts all sites. Stop takes all sites offline.</p>
                 </div>
               ) : (
                 <p className="text-sm">Nginx is not installed.</p>
@@ -208,7 +222,7 @@ export function ServerPage() {
                       {f.path}
                     </Link>
                     {f.realPath !== f.path && <span className="font-mono text-xs text-slate-500">→ {f.realPath}</span>}
-                    {!f.loaded && <Badge>not loaded</Badge>}
+                    {!f.loaded && (snap.files.some((x) => x.loaded && x.realPath === f.path) ? <Badge tone="blue">enabled via link</Badge> : <Badge>not loaded</Badge>)}
                     {f.error && <Badge tone="red">{f.error}</Badge>}
                     {!f.utf8 && !f.error && <Badge tone="amber">not UTF-8 (read-only)</Badge>}
                   </li>

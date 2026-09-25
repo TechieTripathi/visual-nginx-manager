@@ -96,3 +96,67 @@ describe('create-reverse-proxy', () => {
     }
   });
 });
+
+describe('website and route removal', () => {
+  const a = labAnalysis();
+  const site = (name: string) => a.model.websites.find((w) => w.name === name)!;
+  const after = (req: Parameters<typeof planChange>[1]) => {
+    const plan = planChange(a, req);
+    return { plan, model: applyPlanInMemory(a, plan).model };
+  };
+
+  it('disables a website by removing only its sites-enabled link', () => {
+    const { plan, model } = after({ kind: 'disable-website', websiteId: site('api.lab.test').id });
+    expect(plan.changes).toEqual([
+      expect.objectContaining({ path: '/etc/nginx/sites-enabled/api.lab.test.conf', delete: true, linkOnly: true, symlink: { link: '/etc/nginx/sites-enabled/api.lab.test.conf', target: API } }),
+    ]);
+    expect(model.websites.find((w) => w.name === 'api.lab.test')).toMatchObject({ enabled: false });
+    expect(model.websites.filter((w) => w.enabled).map((w) => w.name).sort()).toEqual(['app.lab.test', 'redirect.lab.test', 'static.lab.test']);
+  });
+
+  it('enables a disabled website by linking it into sites-enabled', () => {
+    const { plan, model } = after({ kind: 'enable-website', websiteId: site('old.lab.test').id });
+    expect(plan.changes[0]).toMatchObject({ path: '/etc/nginx/sites-enabled/old.lab.test.conf', before: null, linkOnly: true });
+    expect(model.websites.find((w) => w.name === 'old.lab.test')!.enabled).toBe(true);
+  });
+
+  it('refuses to enable a site whose domain is already live', () => {
+    const clash = labAnalysis({ '/etc/nginx/sites-available/old.lab.test.conf': 'server {\n    listen 80;\n    server_name api.lab.test;\n}\n' });
+    const w = clash.model.websites.find((x) => !x.enabled && x.name === 'api.lab.test')!;
+    expect(() => planChange(clash, { kind: 'enable-website', websiteId: w.id })).toThrow(/already live/);
+  });
+
+  it('deletes an enabled website: file and link', () => {
+    const { plan, model } = after({ kind: 'delete-website', websiteId: site('static.lab.test').id });
+    expect(plan.changes[0]).toMatchObject({ path: '/etc/nginx/sites-available/static.lab.test.conf', delete: true, symlink: { link: '/etc/nginx/sites-enabled/static.lab.test.conf' } });
+    expect(model.websites.some((w) => w.name === 'static.lab.test')).toBe(false);
+  });
+
+  it('deletes a disabled website file (e.g. a .bak copy) without touching anything else', () => {
+    const { plan, model } = after({ kind: 'delete-website', websiteId: site('old.lab.test').id });
+    expect(plan.changes).toEqual([expect.objectContaining({ path: '/etc/nginx/sites-available/old.lab.test.conf', delete: true })]);
+    expect(plan.changes[0]!.symlink).toBeUndefined();
+    expect(model.websites.length).toBe(a.model.websites.length - 1);
+  });
+
+  it('refuses whole-file actions when the file holds another website', () => {
+    const shared = labAnalysis({ [API]: 'server {\n    listen 80;\n    server_name api.lab.test;\n}\nserver {\n    listen 80;\n    server_name other.lab.test;\n}\n' });
+    const w = shared.model.websites.find((x) => x.name === 'api.lab.test' && x.enabled)!;
+    expect(() => planChange(shared, { kind: 'delete-website', websiteId: w.id })).toThrow(/also contains other.lab.test/);
+    expect(() => planChange(shared, { kind: 'disable-website', websiteId: w.id })).toThrow(/also contains/);
+  });
+
+  it('removes one location block and nothing else', () => {
+    const app = a.model.servers.find((s) => s.domains.includes('app.lab.test'))!;
+    const route = app.routes.find((r) => r.path === '/api/')!;
+    const { plan, model } = after({ kind: 'remove-route', routeId: route.id });
+    const c = plan.changes[0]!;
+    expect(c.after).toBe(c.before!.replace('\tlocation /api/ {\n\t\tproxy_pass http://127.0.0.1:3000/;\n\t}\n', ''));
+    expect(model.servers.find((s) => s.domains.includes('app.lab.test'))!.routes.map((r) => r.path)).not.toContain('/api/');
+  });
+
+  it('refuses to remove the only route of a website', () => {
+    const api = a.model.servers.find((s) => s.domains.includes('api.lab.test'))!;
+    expect(() => planChange(a, { kind: 'remove-route', routeId: api.routes[0]!.id })).toThrow(/only route/);
+  });
+});

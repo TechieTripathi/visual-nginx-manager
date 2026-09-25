@@ -6,7 +6,7 @@
 |---|---|
 | Product | Visual Nginx Manager (working name; slug `vnm`) |
 | Document status | Baseline for development |
-| Version | 1.2 |
+| Version | 1.3 |
 | Date | 25 Sep 2026 |
 | Owner | Vishnu Tripathi (Product Owner) |
 | Delivery method | Agile / Scrum, 1-week sprints (Section 16) |
@@ -27,6 +27,7 @@
 | 1.0 | 25 Sep 2026 | Baseline |
 | 1.1 | 25 Sep 2026 | Review fixes. **Spec:** parse from on-disk bytes, not `nginx -T` (FR-402). Detect config that was never reloaded (FR-410). Rules for includes inside blocks and for inheritance (10.6.2). Looser Website grouping (FR-801). ACME challenge location, renewal deploy hook and compound changes (FR-903, FR-906). Pipeline redrawn with a health baseline, a second drift check and a G4 failure branch (10.11). Health-check rules relaxed to avoid false rollbacks (FR-1108). Helper split into read and write sets, with new read subcommands, fixed `write-config` scope and a sudo/root execution path (11.3). Master key file is the default (11.5). **Plan:** US-303 and US-106 split; US-704 moved to Read; new stories TS-07, US-108, US-109, US-312, US-313, US-406, US-407, US-511, US-705; every sprint ≤ 20 points; buffer sprint before R3; roadmap moved to R4 after S16; risks R-9 to R-12 added. |
 | 1.2 | 25 Sep 2026 | New **FR-804 Domain DNS check**: when adding a website, show whether the domain's A/AAAA records point to this server, and which nameservers (and provider) manage its DNS, including self-hosted DNS on the VPS. Read-only; clarifies the "DNS management" non-goal (7.2). FR-902 now reuses FR-804. Added to Lean MVP scope (0.2). |
+| 1.3 | 25 Sep 2026 | Operator decision: **Stop and Start Nginx** are now offered (FR-1302), with typed confirmation for Stop and Restart; `nginx -t` runs before anything that loads config. **Whole-file website actions** (FR-805): enable, disable and delete work on Partially managed websites too, because they add or remove whole files or links and never edit lines. **Remove route** added to the Lean MVP. Stopping Nginx removed from the non-goals (7.2). |
 
 ---
 
@@ -55,6 +56,8 @@ Before the full plan in Section 16, we build a small **working MVP** that proves
 - Website list and detail; raw file view.
 - Safe edits: **change a proxy target**, **create a reverse-proxy website**. Both go through: drift check → preview diff → lock → backup → atomic write → verify on-disk result → `nginx -t` → reload → verify → health check → rollback on any failure.
 - **Domain DNS check (FR-804)** when creating a website: does the domain point to this VPS, and which nameservers manage it.
+- **Website and route actions:** enable, disable, delete a website (whole files/links only, FR-805); remove a route.
+- **Nginx controls:** reload, restart, start, stop (FR-1301/1302).
 - Audit history with restore.
 
 **Out (later, per Sections 10–16):** helper script, Let's Encrypt, logs viewer, topology graph, app detection, file-walk mode, operator accounts (VNM binds to 127.0.0.1 only), Advanced Mode editing.
@@ -228,7 +231,6 @@ These decisions are fixed for the MVP. Changing any of them requires updating th
 - Firewall management
 - DNS management (creating or editing DNS records). *Reading* DNS to explain where a domain points is in scope (FR-804).
 - Server optimisation or automatic remediation
-- Stopping Nginx from the UI
 - Wildcard certificates / DNS-01 challenges
 - Managing Nginx inside Docker containers or panel-managed servers (detected and shown read-only)
 - Hosted SaaS, multi-tenant accounts, role-based access control
@@ -550,8 +552,19 @@ HTTP → HTTPS      ☑ Redirect
 | Enable HTTPS with an existing or new certificate | MUST |
 | Enable/disable HTTP → HTTPS redirect | MUST |
 | Delete website (with confirmation) | MUST |
+| Remove a `location` route | MUST (Lean MVP) |
 | Enable / disable website (sites-enabled layouts) | SHOULD |
 | Headers, caching | Post-MVP |
+
+**FR-805 Whole-file website actions.** Enable, disable and delete never edit lines inside a file, so they are allowed on Managed **and Partially managed** websites:
+- **Disable** removes the website's `sites-enabled/` symlink; the file in `sites-available/` is kept. Only websites loaded through such a link can be disabled.
+- **Enable** creates the link again. It is refused if one of the website's domains is already live on the same port.
+- **Delete** removes the file and its link, after a backup. The operator types the domain to confirm. A deleted disabled file (e.g. a `.bak` copy) needs the same confirmation.
+- All three are refused when the file also contains another website, or when the website spans several files.
+- The intent check (G4) requires that exactly this website's server blocks change state, and nothing else. Health checks do not count the affected domains as "stopped responding".
+- History can undo each one through the full pipeline.
+
+**Remove route.** Removes one top-level `location` block (its bytes, plus its line when the block stands alone on it). Refused for nested locations, locations from shared snippets, locations containing nested locations, and a website's only route.
 
 **FR-804 Domain DNS check.** When the user types a domain for a new website, the system MUST check its DNS and show the result live in the form and again as a warning in the preview (FR-1104). The check warns but never blocks, because Nginx is often configured before DNS propagates.
 
@@ -757,9 +770,13 @@ Change applied with 1 warning.   [Restore previous configuration]
 
 ## 10.13 Nginx Operations
 
-**FR-1301** Show service status. Offer **Reload** and **Restart**. Explain the difference in the UI: reload applies configuration without dropping connections; restart briefly interrupts all websites.
+**FR-1301** Show service status. Offer **Reload**, **Restart**, **Stop** and **Start**. Explain the difference in the UI: reload applies configuration without dropping connections; restart briefly interrupts all websites; stop takes every website offline until started again.
 
-**FR-1302** Restart MUST require typing the server name to confirm. **Stop** is not offered in the MVP.
+**FR-1302** Restart and Stop MUST require typing the server name to confirm (checked by the API, not only the UI). Every service action is previewed, recorded in the audit history and verified:
+- Reload, Restart and Start run `nginx -t` first and do nothing if it fails.
+- Reload is verified as in FR-1107. Restart and Start are verified by a running master process (a new one for Restart). Stop is verified by the master process being gone.
+- After Reload, Restart or Start, websites are checked (FR-1108) and reported. Nothing is rolled back, because no configuration changed.
+- Service actions are not "restorable"; the controls themselves are the undo.
 
 ## 10.14 Audit History
 
@@ -1440,7 +1457,7 @@ As a developer, I want to point `api.example.com` from :3000 to :4000 without ed
 - AC2: health check confirms the redirect status code and `Location` header.
 
 **US-606 · Delete, enable and disable websites · 5 · Must · S12**
-- AC1: delete requires typing the domain; only fully managed websites can be deleted.
+- AC1: delete requires typing the domain. Per FR-805, Partially managed websites can be deleted or disabled because only whole files and links are removed.
 - AC2: enable/disable uses `link-site` / `unlink-site` on `sites-enabled` layouts.
 
 **US-607 · Advanced Mode editing · 8 · Should · S12** (FR-1002)

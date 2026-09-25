@@ -5,7 +5,7 @@ import { encrypt } from './crypto.js';
 import { log, registerSecret } from './log.js';
 import { Change, Lock, publicServer, Server, Snapshot, type ServerDoc } from './models.js';
 import { changeEvents, runChange } from './pipeline.js';
-import { createChange, createRestore, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
+import { createChange, createRestore, createServiceChange, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
 import { checkPrivateKey, checkTcp, connect, HostKeyChanged, HostKeyUnknown, SshError } from './ssh/connection.js';
 import { CommandRefused } from './ssh/remote.js';
 import { closeSession, forgetServer, getSession, hasSudoPassword, setSudoPassword, targetFor } from './ssh/sessions.js';
@@ -235,6 +235,16 @@ api.get(
   }),
 );
 
+/** FR-1301/1302: reload, restart, start or stop Nginx. Creates a change to preview and apply like any other. */
+api.post(
+  '/servers/:id/service',
+  h(async (req, res) => {
+    const s = await loadServer(String(req.params.id));
+    const { action } = z.object({ action: z.enum(['reload', 'restart', 'start', 'stop']) }).parse(req.body);
+    res.status(201).json(publicChange(await createServiceChange(s, action)));
+  }),
+);
+
 /* ---------- changes ---------- */
 
 const target = z.object({
@@ -246,6 +256,10 @@ const target = z.object({
 const changeRequest = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('set-proxy-target'), routeId: z.string().max(100), target }),
   z.object({ kind: z.literal('create-reverse-proxy'), domain: z.string().max(253), target, directory: z.string().max(500).optional() }),
+  z.object({ kind: z.literal('remove-route'), routeId: z.string().max(100) }),
+  z.object({ kind: z.literal('disable-website'), websiteId: z.string().max(100) }),
+  z.object({ kind: z.literal('enable-website'), websiteId: z.string().max(100) }),
+  z.object({ kind: z.literal('delete-website'), websiteId: z.string().max(100) }),
 ]);
 
 function publicChange(c: InstanceType<typeof Change>) {
@@ -265,6 +279,8 @@ function publicChange(c: InstanceType<typeof Change>) {
     error: c.error,
     backupDir: c.backupDir,
     restoreOf: c.restoreOf ? String(c.restoreOf) : undefined,
+    confirmText: c.confirmText ?? undefined,
+    kind: (c.request as { kind?: string } | undefined)?.kind,
     createdAt: (c as unknown as { createdAt: Date }).createdAt,
   };
 }
@@ -302,6 +318,11 @@ api.post(
   h(async (req, res) => {
     const c = await loadChange(String(req.params.id));
     if (c.status !== 'previewed') throw new HttpError(409, `This change is already ${c.status}.`);
+    // Stop/restart and deleting a website need the name typed (FR-1302, US-606).
+    if (c.confirmText) {
+      const { confirm } = z.object({ confirm: z.string().optional() }).parse(req.body ?? {});
+      if (confirm !== c.confirmText) throw new HttpError(400, `Type "${c.confirmText}" to confirm.`);
+    }
     const server = await loadServer(String(c.serverId));
     // Runs in the background: the pipeline finishes even if the browser goes away.
     void runChange(String(c._id))

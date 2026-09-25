@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { api, type Route, type SnapshotInfo } from '../api';
+import { api, type ChangeInfo, type ChangeRequest, type Route, type SnapshotInfo } from '../api';
+import { ActionButton } from '../components/ActionButton';
 import { TargetChange } from '../components/TargetForm';
 import { Alert, Badge, Button, Card, ErrorText, levelLabel, levelTone, Modal } from '../components/ui';
 
@@ -25,6 +26,7 @@ export function WebsitePage() {
     );
 
   const servers = model.servers.filter((s) => w.serverIds.includes(s.id));
+  const plan = (request: ChangeRequest) => () => api.post<ChangeInfo>(`/servers/${id}/changes`, request);
   const fileLink = (file: string, from: number, to: number) => `/servers/${id}/file?path=${encodeURIComponent(file)}&from=${from}&to=${to}`;
 
   return (
@@ -43,6 +45,15 @@ export function WebsitePage() {
           {w.https && <Badge tone={w.httpToHttps ? 'green' : 'amber'}>HTTP → HTTPS: {w.httpToHttps ? 'on' : 'off'}</Badge>}
         </div>
         {w.domains.length > 1 && <p className="mt-2 text-sm text-slate-600">Names: {w.domains.join(', ')}</p>}
+        <div className="mt-3 flex flex-wrap gap-2">
+          {w.enabled ? (
+            <ActionButton label="Disable website" title={`Disable ${w.name}`} canWrite={snap.canWrite} create={plan({ kind: 'disable-website', websiteId: w.id })} />
+          ) : (
+            <ActionButton label="Enable website" title={`Enable ${w.name}`} canWrite={snap.canWrite} create={plan({ kind: 'enable-website', websiteId: w.id })} />
+          )}
+          <ActionButton label="Delete website" title={`Delete ${w.name}`} variant="danger" canWrite={snap.canWrite} create={plan({ kind: 'delete-website', websiteId: w.id })} />
+        </div>
+        <p className="mt-1 text-xs text-slate-500">Disable keeps the file and removes its sites-enabled link. Delete removes the file; both are backed up and can be undone from History.</p>
       </div>
 
       {servers.map((s) => (
@@ -114,11 +125,14 @@ export function WebsitePage() {
                           {r.source.line}
                         </Link>
                       </td>
-                      <td className="text-right">
+                      <td className="space-x-2 text-right whitespace-nowrap">
                         {r.editable && (
                           <Button onClick={() => setEditing(r)} disabled={!snap.canWrite} title={snap.canWrite ? '' : 'Read-only connection'}>
                             Change target
                           </Button>
+                        )}
+                        {w.enabled && !r.nested && s.managementLevel !== 'readonly' && (
+                          <ActionButton label="Remove" title={`Remove route ${r.path}`} variant="ghost" canWrite={snap.canWrite} create={plan({ kind: 'remove-route', routeId: r.id })} />
                         )}
                       </td>
                     </tr>

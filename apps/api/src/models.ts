@@ -78,6 +78,8 @@ const changeSchema = new Schema(
     error: String,
     backupDir: String,
     restoreOf: { type: Schema.Types.ObjectId, ref: 'Change' },
+    /** Text the operator must type to apply (server name for stop/restart, domain for delete). */
+    confirmText: String,
   },
   { timestamps: true, minimize: false },
 );

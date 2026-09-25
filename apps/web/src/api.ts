@@ -98,6 +98,9 @@ export interface ChangeInfo {
   error?: string;
   backupDir?: string;
   restoreOf?: string;
+  /** Text to type before Apply (server name for stop/restart, domain for delete). */
+  confirmText?: string;
+  kind?: string;
   createdAt: string;
 }
 
@@ -126,4 +129,8 @@ export interface TargetInput {
 
 export type ChangeRequest =
   | { kind: 'set-proxy-target'; routeId: string; target: TargetInput }
-  | { kind: 'create-reverse-proxy'; domain: string; target: TargetInput; directory?: string };
+  | { kind: 'create-reverse-proxy'; domain: string; target: TargetInput; directory?: string }
+  | { kind: 'remove-route'; routeId: string }
+  | { kind: 'disable-website' | 'enable-website' | 'delete-website'; websiteId: string };
+
+export type ServiceAction = 'reload' | 'restart' | 'start' | 'stop';
