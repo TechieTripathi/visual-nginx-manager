@@ -17,7 +17,7 @@
     "typecheck": "npm run build -w @vnm/nginx && npm run typecheck --workspaces --if-present",
     "lint": "eslint .",
     "test": "vitest run",
-    "start": "npm run build && node apps/api/dist/index.js"
+    "start": "npm run build && node --env-file-if-exists=.env.prod apps/api/dist/index.js"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

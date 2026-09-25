@@ -1,8 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type FormEvent } from 'react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api, type ChangeInfo, type ChangeRequest, type DnsCheck, type TargetInput } from '../api';
 import { ChangeFlow } from './ChangeFlow';
-import { Button, ErrorText, Field, Input } from './ui';
+import { ErrorText, Field } from './app';
 
 const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
@@ -21,8 +24,8 @@ function DomainDns({ serverId, domain }: { serverId: string; domain: string }) {
     staleTime: 30_000,
   });
   if (!debounced) return null;
-  if (!valid) return <p className="mt-1 text-xs text-slate-500">Enter a full domain name, e.g. shop.example.com</p>;
-  if (q.isFetching || debounced !== domain.trim().toLowerCase()) return <p className="mt-1 text-xs text-slate-500">Checking DNS…</p>;
+  if (!valid) return <p className="mt-1 text-xs text-muted-foreground">Enter a full domain name, e.g. shop.example.com</p>;
+  if (q.isFetching || debounced !== domain.trim().toLowerCase()) return <p className="mt-1 text-xs text-muted-foreground">Checking DNS…</p>;
   if (q.error) return <p className="mt-1 text-xs text-red-700">DNS check failed: {(q.error as Error).message}</p>;
   if (!q.data) return null;
   const ok = q.data.status === 'points-here' && !q.data.message.includes('but also');
@@ -35,7 +38,7 @@ function DomainDns({ serverId, domain }: { serverId: string; domain: string }) {
         {q.data.message}
       </p>
       {ns && (
-        <p className={nsOk ? 'text-slate-600' : 'text-amber-800'}>
+        <p className={nsOk ? 'text-muted-foreground' : 'text-amber-800'}>
           <span className="font-semibold">{nsOk ? (ns.onThisServer ? '✓' : 'ℹ') : '⚠'} Nameservers: </span>
           {ns.message}
         </p>
@@ -91,12 +94,17 @@ export function TargetChange({
           <DomainDns serverId={serverId} domain={domain} />
         </Field>
       )}
-      <div className="grid grid-cols-[6rem_1fr_7rem] gap-2">
+      <div className="grid grid-cols-[6.5rem_1fr_6.5rem] gap-2">
         <Field label="Backend protocol">
-          <select value={scheme} onChange={(e) => setScheme(e.target.value as 'http' | 'https')} className="block w-full rounded-md px-2 py-1.5 text-sm ring-1 ring-slate-300">
-            <option>http</option>
-            <option>https</option>
-          </select>
+          <Select value={scheme} onValueChange={(v) => setScheme(v as 'http' | 'https')}>
+            <SelectTrigger className="w-full" aria-label="Backend protocol">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="http">http</SelectItem>
+              <SelectItem value="https">https</SelectItem>
+            </SelectContent>
+          </Select>
         </Field>
         <Field label="Backend host">
           <Input value={host} onChange={(e) => setHost(e.target.value)} required />
@@ -105,16 +113,16 @@ export function TargetChange({
           <Input value={port} onChange={(e) => setPort(e.target.value)} type="number" min={1} max={65535} required autoFocus={!withDomain} />
         </Field>
       </div>
-      <p className="-mt-2 text-xs text-slate-500">
+      <p className="-mt-2 text-xs text-muted-foreground">
         How Nginx talks to your app, usually <span className="font-mono">http</span> for apps on this server. This is not the website's HTTPS — use{' '}
         <strong>Enable HTTPS</strong> on the website page for that.
       </p>
       <ErrorText error={error} />
       <div className="flex justify-end gap-2">
-        <Button type="button" onClick={onClose}>
+        <Button variant="outline" type="button" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" variant="primary" busy={busy}>
+        <Button type="submit" variant="default" busy={busy}>
           Preview change
         </Button>
       </div>
