@@ -104,6 +104,10 @@ credentials. **Back it up:** without it, saved server credentials can't be decry
 ### 3.4 Make a change
 
 - **Change a proxy target:** open a website, then click **Change target** on a route.
+- **Remove a route:** click **Remove** next to it (simple routes in the site's own file only).
+- **Disable / enable a website:** removes or recreates its `sites-enabled` link; the file stays in `sites-available`.
+- **Delete a website:** removes its file and link after a backup. You type the domain to confirm.
+- **Nginx controls** (on the Nginx card): **Reload**, **Restart**, **Stop**, **Start**. `nginx -t` runs first; Restart and Stop need the server name typed, because they interrupt every site.
 - **Add a website:** click **+ Add website** on the server page and enter the domain plus the backend host and port.
   VNM puts the file where your server already keeps sites:
   - `sites-available/<domain>.conf`, with a link in `sites-enabled/`, if the server uses that layout
@@ -200,4 +204,4 @@ docs/PRD.md          Product requirements (Section 0 = this MVP)
 ## 9. Not in this MVP (planned, see docs/PRD.md)
 
 Let's Encrypt / HTTPS setup, logs viewer, topology graph, application detection, a helper script
-for least-privilege access, user accounts and login, and raw config editing.
+for least-privilege access, user accounts and login, raw config editing, and adding new routes to an existing website.

@@ -170,7 +170,9 @@ export async function discover(remote: Remote): Promise<DiscoveryResult> {
     if (d.endsWith('/sites-enabled')) dirs.add(join(dirname(d), 'sites-available'));
   }
   const listed = (await remote.script('listDirs', [...dirs], { sudo })).stdout.toString('utf8').split('\0').filter(Boolean);
-  const seen = new Set(loaded.flatMap((f) => [f.path, f.realPath]));
+  // Link targets are read too (as their own entries), so disabling a site can be previewed: once its
+  // sites-enabled link is gone, the file in sites-available is what remains.
+  const seen = new Set(loaded.map((f) => f.path));
   const extra = await readRemoteFiles(remote, listed.filter((p) => !seen.has(p)), sudo);
 
   const files: SnapshotFile[] = [];

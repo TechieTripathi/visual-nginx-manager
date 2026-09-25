@@ -1,5 +1,5 @@
 import { parseConfig, type ConfigFileInput, type ParsedConfig } from './config.js';
-import { semanticDiff, type DiffEntry } from './diff.js';
+import { semanticDiff, serverKey, type DiffEntry } from './diff.js';
 import { buildModel, type ModelRefs, type NginxModel } from './model.js';
 import { basename, dirname, globToRegExp, join } from './paths.js';
 import { formatTarget, isValidDomain, isValidUrlPath, validateTarget, type TargetInput } from './validate.js';
@@ -33,13 +33,52 @@ export interface FileChange {
   /** Previous content, or null for a new file. */
   before: string | null;
   after: string;
-  /** Symlink to create after writing (sites-enabled layouts). */
+  /** Symlink to create after writing (sites-enabled layouts), or to remove together with the file. */
   symlink?: { link: string; target: string };
+  /** Remove the file (and its symlink, if any). */
+  delete?: boolean;
+  /** Only the sites-enabled symlink is created or removed; the file itself stays untouched (enable/disable). */
+  linkOnly?: boolean;
+}
+
+/**
+ * The config files as they would be after `changes` (creates, edits, deletes, link-only changes).
+ * Used for previews (G4 at planning time) and again after writing, so both use the same rules.
+ */
+export function applyFileChanges(files: ConfigFileInput[], changes: FileChange[]): ConfigFileInput[] {
+  const removed = new Set<string>();
+  for (const c of changes.filter((c) => c.delete)) {
+    if (c.linkOnly) removed.add(c.symlink?.link ?? c.path);
+    else {
+      removed.add(c.path);
+      if (c.symlink) removed.add(c.symlink.link);
+    }
+  }
+  const edits = new Map(changes.filter((c) => c.before !== null && !c.delete).map((c) => [c.path, c]));
+  const out: ConfigFileInput[] = files
+    // A deleted file also disappears through any link to it; a removed link leaves its target alone.
+    .filter((f) => !removed.has(f.path) && !removed.has(f.realPath ?? f.path))
+    .map((f) => {
+      const c = edits.get(f.realPath ?? f.path);
+      return c ? { ...f, text: c.after } : f;
+    });
+  for (const c of changes.filter((c) => c.before === null)) {
+    if (c.linkOnly && c.symlink) out.push({ path: c.symlink.link, realPath: c.symlink.target, text: c.after });
+    else {
+      out.push({ path: c.path, text: c.after });
+      if (c.symlink) out.push({ path: c.symlink.link, realPath: c.path, text: c.after });
+    }
+  }
+  return out;
 }
 
 export type ChangeRequest =
   | { kind: 'set-proxy-target'; routeId: string; target: TargetInput }
-  | { kind: 'create-reverse-proxy'; domain: string; target: TargetInput; directory?: string };
+  | { kind: 'create-reverse-proxy'; domain: string; target: TargetInput; directory?: string }
+  | { kind: 'remove-route'; routeId: string }
+  | { kind: 'disable-website'; websiteId: string }
+  | { kind: 'enable-website'; websiteId: string }
+  | { kind: 'delete-website'; websiteId: string };
 
 export interface ChangePlan {
   summary: string;
@@ -70,14 +109,21 @@ export function analyze(input: { mainPath: string; files: ConfigFileInput[] }): 
 }
 
 export function planChange(a: Analysis, req: ChangeRequest): ChangePlan {
-  const plan = req.kind === 'set-proxy-target' ? planSetProxyTarget(a, req) : planCreateReverseProxy(a, req);
+  const plan =
+    req.kind === 'set-proxy-target'
+      ? planSetProxyTarget(a, req)
+      : req.kind === 'create-reverse-proxy'
+        ? planCreateReverseProxy(a, req)
+        : req.kind === 'remove-route'
+          ? planRemoveRoute(a, req)
+          : planWebsiteFile(a, req);
   // Verify intent before anything touches a server: apply in memory, re-parse, and compare.
   const after = applyPlanInMemory(a, plan);
   if (after.config.errors.length > a.config.errors.length) {
     throw new ChangeRefused(`The generated configuration does not parse: ${after.config.errors.at(-1)!.message}`);
   }
   const actual = semanticDiff(a.model, after.model);
-  checkIntent(req, actual);
+  checkIntent(req, actual, a.model);
   plan.expected = actual;
   return plan;
 }
@@ -173,31 +219,136 @@ export function generateReverseProxySite(domain: string, target: TargetInput): s
   ].join('\n');
 }
 
+/** Removes one location block: exactly its bytes, plus its own line when it stands alone on it. */
+function planRemoveRoute(a: Analysis, req: Extract<ChangeRequest, { kind: 'remove-route' }>): ChangePlan {
+  const route = a.model.servers.flatMap((s) => s.routes).find((r) => r.id === req.routeId);
+  const handle = a.refs.routes.get(req.routeId);
+  if (!route || !handle?.location) throw new ChangeRefused('Route not found. The configuration may have changed; refresh and try again.');
+  const server = a.model.servers.find((s) => s.routes.includes(route))!;
+  const loc = handle.location;
+  if (server.managementLevel === 'readonly') throw new ChangeRefused(`This website is read-only: ${server.reasons.join(', ')}.`);
+  if (route.nested) throw new ChangeRefused('Nested locations are shown, not removed.');
+  if (loc.file !== handle.server.file) throw new ChangeRefused(`This location comes from ${loc.file}, which other sites may share. Remove it there by hand.`);
+  if (loc.children.some((c) => c.d.name === 'location')) throw new ChangeRefused('This location contains nested locations. Remove it by hand.');
+  if (server.routes.filter((r) => !r.nested).length === 1) throw new ChangeRefused('This is the only route of the website. Delete or disable the website instead.');
+
+  const file = a.config.files.get(loc.file)!;
+  const text = file.text;
+  let start = loc.d.start;
+  let end = loc.d.end;
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+  const nl = text.indexOf('\n', end);
+  const lineEnd = nl === -1 ? text.length : nl + 1;
+  if (/^[ \t]*$/.test(text.slice(lineStart, start)) && /^[ \t]*\r?\n?$/.test(text.slice(end, lineEnd))) {
+    start = lineStart;
+    end = lineEnd;
+  }
+  const label = `${route.match === 'prefix' ? '' : route.match + ' '}${route.path}`;
+  return {
+    summary: `${server.domains[0] ?? '(default)'}: remove route ${label}${route.target ? ` (→ ${route.target.raw})` : ''}`,
+    changes: [{ path: file.realPath, before: text, after: applyEdits(text, [{ start, end, text: '' }]) }],
+    expected: [],
+    warnings: route.path === '/' ? ['This removes the "/" route: requests not matched by other routes will use the server defaults.'] : [],
+  };
+}
+
+type WebsiteFileRequest = Extract<ChangeRequest, { kind: 'disable-website' | 'enable-website' | 'delete-website' }>;
+
+/** Enable, disable and delete work on whole files or links only: no line of the file is edited. */
+function planWebsiteFile(a: Analysis, req: WebsiteFileRequest): ChangePlan {
+  const w = a.model.websites.find((x) => x.id === req.websiteId);
+  if (!w) throw new ChangeRefused('Website not found. The configuration may have changed; refresh and try again.');
+  const servers = a.model.servers.filter((s) => w.serverIds.includes(s.id));
+  const realFiles = [...new Set(servers.map((s) => s.realFile))];
+  if (realFiles.length !== 1) throw new ChangeRefused(`${w.name} is defined in several files (${realFiles.join(', ')}). Change it by hand.`);
+  const real = realFiles[0]!;
+  const others = a.model.servers.filter((s) => s.realFile === real && s.enabled === w.enabled && !w.serverIds.includes(s.id));
+  if (others.length) {
+    throw new ChangeRefused(`${basename(real)} also contains ${others.map((o) => o.domains[0] ?? '(default)').join(', ')}. VNM only ${req.kind.split('-')[0]}s whole files, so it won't touch this one.`);
+  }
+  const all = [...a.config.files.values()];
+  const file = all.find((f) => f.path === real) ?? all.find((f) => f.realPath === real);
+  if (!file) throw new ChangeRefused(`Could not find ${real} in the discovered files. Refresh discovery and try again.`);
+  const links = all.filter((f) => f.realPath === real && f.path !== real);
+  const { layout } = a.model;
+
+  if (req.kind === 'disable-website') {
+    if (!w.enabled) throw new ChangeRefused(`${w.name} is already disabled.`);
+    const link = links[0];
+    if (links.length !== 1 || !link || !layout.sitesEnabledDir || dirname(link.path) !== layout.sitesEnabledDir) {
+      throw new ChangeRefused(`${w.name} is not enabled through a sites-enabled/ link (it is loaded from ${real}), so it can't be disabled without editing files. You can delete it instead.`);
+    }
+    return {
+      summary: `Disable ${w.name}: remove ${link.path} (the file ${real} is kept)`,
+      changes: [{ path: link.path, before: file.text, after: '', delete: true, linkOnly: true, symlink: { link: link.path, target: real } }],
+      expected: [],
+      warnings: [`${w.name} will stop being served by Nginx until it is enabled again.`],
+    };
+  }
+
+  if (req.kind === 'enable-website') {
+    if (w.enabled) throw new ChangeRefused(`${w.name} is already enabled.`);
+    if (!layout.sitesEnabledDir || !layout.sitesAvailableDir || dirname(real) !== layout.sitesAvailableDir) {
+      throw new ChangeRefused('Only files in sites-available/ can be enabled.');
+    }
+    const link = join(layout.sitesEnabledDir, basename(real));
+    if (all.some((f) => f.path === link)) throw new ChangeRefused(`${link} already exists.`);
+    const ports = new Set(servers.flatMap((s) => s.listen.map((l) => l.port)));
+    const clash = a.model.servers.find((s) => s.enabled && s.domains.some((d) => d !== '_' && w.domains.includes(d)) && s.listen.some((l) => ports.has(l.port)));
+    if (clash) throw new ChangeRefused(`${clash.domains[0]} is already live in ${clash.source.file}:${clash.source.line}. Enabling ${basename(real)} would create a duplicate; disable the other one first.`);
+    return {
+      summary: `Enable ${w.name}: link ${link} → ${real}`,
+      changes: [{ path: link, before: null, after: file.text, linkOnly: true, symlink: { link, target: real } }],
+      expected: [],
+      warnings: [],
+    };
+  }
+
+  // delete-website
+  if (links.length > 1) throw new ChangeRefused(`${real} is linked from several places (${links.map((l) => l.path).join(', ')}). Remove it by hand.`);
+  const link = links[0];
+  return {
+    summary: `Delete ${w.name}: remove ${real}${link ? ` and ${link.path}` : ''}`,
+    changes: [{ path: real, before: file.text, after: '', delete: true, ...(link ? { symlink: { link: link.path, target: real } } : {}) }],
+    expected: [],
+    warnings: w.enabled ? [`${w.name} will stop being served. A backup is kept and you can restore it from History.`] : [],
+  };
+}
+
 /** Rebuilds the analysis as if the plan's files had been written. */
 export function applyPlanInMemory(a: Analysis, plan: ChangePlan): Analysis {
-  const byReal = new Map(plan.changes.map((c) => [c.path, c]));
-  const files: ConfigFileInput[] = [...a.config.files.values()].map((f) => {
-    const c = byReal.get(f.realPath);
-    return { path: f.path, realPath: f.realPath, utf8: f.utf8, text: c ? c.after : f.text };
-  });
-  for (const c of plan.changes.filter((c) => c.before === null)) {
-    files.push({ path: c.path, text: c.after });
-    if (c.symlink) files.push({ path: c.symlink.link, realPath: c.path, text: c.after });
-  }
-  return analyze({ mainPath: a.config.mainPath, files });
+  const files: ConfigFileInput[] = [...a.config.files.values()].map((f) => ({ path: f.path, realPath: f.realPath, utf8: f.utf8, text: f.text }));
+  return analyze({ mainPath: a.config.mainPath, files: applyFileChanges(files, plan.changes) });
 }
 
 /** G4 at planning time: the change must do exactly what was asked and nothing else. */
-function checkIntent(req: ChangeRequest, diff: DiffEntry[]): void {
+function checkIntent(req: ChangeRequest, diff: DiffEntry[], model: NginxModel): void {
   const fail = (why: string) => {
     throw new ChangeRefused(`Safety check failed: ${why}. Nothing was changed.`);
   };
   if (req.kind === 'set-proxy-target') {
     if (diff.length !== 1 || diff[0]!.kind !== 'changed' || !diff[0]!.field?.startsWith('location')) fail('the edit would affect more than the selected route');
     if (!diff[0]!.after?.includes(`${req.target.host}:${req.target.port}`)) fail('the new target did not appear in the result');
-  } else {
+  } else if (req.kind === 'create-reverse-proxy') {
     if (diff.length !== 1 || diff[0]!.kind !== 'added' || !diff[0]!.server.includes(req.domain.trim().toLowerCase())) {
       fail('creating the website would change other configuration');
+    }
+  } else if (req.kind === 'remove-route') {
+    if (diff.length !== 1 || diff[0]!.kind !== 'changed' || !diff[0]!.field?.startsWith('location') || diff[0]!.after !== undefined) {
+      fail('removing the route would change more than that route');
+    }
+  } else {
+    const w = model.websites.find((x) => x.id === req.websiteId)!;
+    const keys = new Set(model.servers.filter((s) => w.serverIds.includes(s.id)).map(serverKey));
+    const removed = diff.filter((d) => d.kind === 'removed');
+    const added = diff.filter((d) => d.kind === 'added');
+    if (diff.some((d) => d.kind === 'changed') || removed.length !== keys.size || removed.some((d) => !keys.has(d.server.replace(/\+*$/, '')))) {
+      fail('the change would affect other websites');
+    }
+    if (req.kind === 'delete-website' && added.length > 0) fail('deleting would leave part of the website behind');
+    if (req.kind === 'disable-website' && (added.length !== keys.size || added.some((d) => !d.server.endsWith('(disabled)')))) fail('the website would not end up disabled');
+    if (req.kind === 'enable-website' && (added.length !== keys.size || added.some((d) => d.server.endsWith('(disabled)')))) {
+      fail('the website would not be loaded by Nginx after linking (check the sites-enabled include pattern)');
     }
   }
 }
