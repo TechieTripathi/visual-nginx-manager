@@ -41,7 +41,7 @@ Before the full plan in Section 16, we build a small **working MVP** that proves
 | D6 | SQLite (Drizzle) | **MongoDB (Mongoose)**, local `mongod` |
 | D1 / NFR-602 | Docker Compose | **No Docker at first**: `npm run dev` on the operator's machine; Docker comes later |
 | D5 | Full lossless CST + serializer | **Span-preserving parser**: every token keeps its source offsets, and edits splice text into the original file, so bytes outside an edit are unchanged by construction (G1/G3). A full CST can replace it later behind the same API. |
-| Test servers | Docker fixture lab | Unit tests use fixtures and an in-memory fake server; manual testing on a **non-production VM the operator owns**. `lab/` is kept for when Docker is available. |
+| Test servers | Docker fixture lab | Unit tests use sample config fixtures; manual testing on a **non-production VM the operator owns**. The fixture lab comes later. |
 
 ## 0.2 Scope
 

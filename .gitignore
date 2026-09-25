@@ -7,6 +7,4 @@ coverage/
 !.env.example
 # local secrets
 secrets/
-lab/keys/*
-!lab/keys/.gitkeep
 .vite/

@@ -1,5 +1,0 @@
-#!/bin/sh
-g=$(cat "$VNM_FAKE_ROOT/state/gen")
-echo "  100     1 nginx: master process /usr/sbin/nginx"
-echo "  $((200 + g))   100 nginx: worker process"
-echo "  $((300 + g))   100 nginx: worker process"

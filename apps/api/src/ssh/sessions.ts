@@ -30,19 +30,11 @@ export function targetFor(s: ServerDoc): SshTarget {
   };
 }
 
-let sessionFactory: (server: ServerDoc) => Promise<Session> = openSession;
-
-/** Tests and demo mode replace SSH with a local fake host. `f` gets the real SSH factory to fall back to. */
-export function setSessionFactoryForTests(f: (server: ServerDoc, realSsh: (server: ServerDoc) => Promise<Session>) => Promise<Session>): void {
-  sessionFactory = (server) => f(server, openSession);
-  pool.clear();
-}
-
 export function getSession(server: ServerDoc): Promise<Session> {
   const id = String(server._id);
   let p = pool.get(id);
   if (!p) {
-    p = sessionFactory(server);
+    p = openSession(server);
     pool.set(id, p);
     p.catch(() => pool.delete(id));
   }
