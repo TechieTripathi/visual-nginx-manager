@@ -108,6 +108,8 @@ export interface CertificateView {
   chainLength?: number;
   letsEncryptName?: string;
   renewal?: string;
+  /** When certbot's timer next runs. */
+  nextRenewalCheck?: string;
   websites: { id: string; name: string; uncovered: string[] }[];
   error?: string;
   expiry: { daysLeft: number; level: ExpiryLevel } | null;
@@ -138,7 +140,7 @@ export interface HttpsAnalysisInfo {
   current: (Partial<CertificateView> & { path: string })[];
   sharedWith: string[];
   affected: { serverBlocks: number; certificates: number };
-  options: { letsencrypt: HttpsOption; upload: HttpsOption; existing: HttpsOption };
+  options: { letsencrypt: HttpsOption; upload: HttpsOption; existing: HttpsOption; renew: HttpsOption & { path?: string } };
   external: { label: string; note: string } | null;
 }
 

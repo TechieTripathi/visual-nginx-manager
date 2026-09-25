@@ -204,7 +204,11 @@ describe('enable HTTPS', () => {
     expect(() => planChange(a, { kind: 'enable-https-config', websiteId: id(a, 'api.lab.test'), certificate: '/etc/x; include /etc/shadow', key: '/k', redirect: true, acme: false })).toThrow(/Unsafe certificate path/);
     expect(() => planChange(a, { kind: 'add-acme-location', websiteId: id(a, 'redirect.lab.test') })).toThrow(/only redirects/);
     const done = applyPlanInMemory(a, planChange(a, { kind: 'enable-https-config', websiteId: id(a, 'api.lab.test'), ...LE, redirect: true, acme: false }));
-    expect(() => planChange(done, { kind: 'add-acme-location', websiteId: id(done, 'api.lab.test') })).toThrow(/already has HTTPS/);
+    // On an HTTPS site the challenge location goes into the port-80 redirect block (for Let's Encrypt replacement/renewal).
+    const acme = planChange(done, { kind: 'add-acme-location', websiteId: id(done, 'api.lab.test') });
+    const w = applyPlanInMemory(done, acme).model.websites.find((x) => x.name === 'api.lab.test')!;
+    expect(w).toMatchObject({ https: true, httpToHttps: true });
+    expect(acme.facts!.every((f) => f.key.includes('/.well-known/acme-challenge/'))).toBe(true);
   });
 });
 
@@ -259,6 +263,25 @@ describe('HTTPS for sites with several blocks or other ports', () => {
         'server {\n    listen 8443 ssl;\n    server_name shop.example.com;\n    ssl_certificate /etc/ssl/a.crt;\n    ssl_certificate_key /etc/ssl/a.key;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n',
     );
     expect(() => planChange(half, { kind: 'enable-https-config', websiteId: site(half), ...CERT, redirect: true, acme: false })).toThrow(/already partly HTTPS/);
+  });
+
+  it("Let's Encrypt on an HTTPS site: a server-level redirect moves into location / next to the challenge location", () => {
+    const a = conf(
+      'server {\n    listen 80;\n    server_name shop.example.com;\n    return 301 https://$host$request_uri;\n}\n' +
+        'server {\n    listen 443 ssl;\n    server_name shop.example.com;\n    ssl_certificate /etc/ssl/a.crt;\n    ssl_certificate_key /etc/ssl/a.key;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n',
+    );
+    const p = planChange(a, { kind: 'add-acme-location', websiteId: site(a) });
+    expect(p.changes[0]!.after).toContain(
+      'server {\n    listen 80;\n    server_name shop.example.com;\n    location / {\n        return 301 https://$host$request_uri;\n    }\n    location ^~ /.well-known/acme-challenge/ {\n        root /var/www/vnm-acme;\n    }\n}\n',
+    );
+    expect(applyPlanInMemory(a, p).model.websites.find((w) => w.name === 'shop.example.com')).toMatchObject({ https: true, httpToHttps: true });
+    const certbot = conf(
+      'server {\n    if ($host = shop.example.com) {\n        return 301 https://$host$request_uri;\n    } # managed by Certbot\n    listen 80;\n    server_name shop.example.com;\n    return 404; # managed by Certbot\n}\n' +
+        'server {\n    listen 443 ssl;\n    server_name shop.example.com;\n    ssl_certificate /etc/ssl/a.crt;\n    ssl_certificate_key /etc/ssl/a.key;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n',
+    );
+    expect(() => planChange(certbot, { kind: 'add-acme-location', websiteId: site(certbot) })).toThrow(/Certbot style.*use Renew/);
+    const noPort80 = conf('server {\n    listen 443 ssl;\n    server_name shop.example.com;\n    ssl_certificate /etc/ssl/a.crt;\n    ssl_certificate_key /etc/ssl/a.key;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n');
+    expect(() => planChange(noPort80, { kind: 'add-acme-location', websiteId: site(noPort80) })).toThrow(/checks domains on port 80/);
   });
 
   describe('replace certificate', () => {

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { analyze, dirname, join, logFormats, logSources, type Analysis, type ConfigFileInput, type LogSource } from '@vnm/nginx';
+import { config } from './config.js';
 import { certificateInfo, type CertificateInfo } from './certs.js';
 import { classifyEnvironment, parseMarkers, type EnvironmentInfo } from './environment.js';
 import type { Remote } from './ssh/remote.js';
@@ -72,13 +73,16 @@ async function collectCertificates(remote: Remote, analysis: Analysis, sudo: boo
   }
   if (!byPath.size) return [];
   const read = await readRemoteFiles(remote, [...byPath.keys()], sudo);
-  const infos = read.map((f) => certificateInfo(f.path, f.bytes ? f.bytes.toString('utf8') : null, byPath.get(f.path) ?? []));
+  const infos = read.map((f) => certificateInfo(f.path, f.bytes ? f.bytes.toString('utf8') : null, byPath.get(f.path) ?? [], config.letsencryptLive));
   const names = [...new Set(infos.map((i) => i.letsEncryptName).filter((n): n is string => !!n))];
   const markers = parseMarkers((await remote.script('certRenewal', names, { sudo })).stdout.toString());
   const timer = markers.some((m) => (m.key === 'timer' || m.key === 'snaptimer') && m.value === 'enabled');
   const cron = markers.some((m) => m.key === 'cron');
   const acme = markers.some((m) => m.key === 'acmesh');
   const configured = new Set(markers.filter((m) => m.key === 'renewal').map((m) => m.value));
+  // systemd prints e.g. "Fri 2026-09-26 03:12:00 UTC" (empty or "n/a" when the timer is inactive).
+  const nextRaw = markers.find((m) => (m.key === 'next' || m.key === 'snapnext') && m.value && m.value !== 'n/a')?.value;
+  const next = nextRaw ? new Date(nextRaw.replace(/^\w{3} /, '')) : null;
   for (const i of infos) {
     if (i.letsEncryptName) {
       i.renewal = !configured.has(i.letsEncryptName)
@@ -88,6 +92,7 @@ async function collectCertificates(remote: Remote, analysis: Analysis, sudo: boo
           : cron
             ? 'certbot (cron)'
             : 'certbot renewal file exists, but no timer or cron was found';
+      if (timer && next && !Number.isNaN(next.getTime())) i.nextRenewalCheck = next.toISOString();
     } else i.renewal = acme ? 'acme.sh (cron) — may apply' : 'not detected (renew it yourself)';
   }
   return infos;

@@ -5,13 +5,14 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
-import { api, type CertificateView, type HttpsAnalysisInfo, type HttpsOption } from '../api';
+import { api, type CertificateView, type ChangeInfo, type HttpsAnalysisInfo, type HttpsOption } from '../api';
 import { CertificateBadge } from './CertificateBadge';
+import { ChangeFlow } from './ChangeFlow';
 import { HttpsForm, type Method } from './HttpsForm';
 import { TargetSummary } from './WorkTarget';
 import { ErrorText, Notice } from './app';
 
-type Choice = Method | 'keep';
+type Choice = Method | 'keep' | 'renew';
 
 const date = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—');
 
@@ -62,6 +63,9 @@ export function ManageCertificate({ serverId, websiteId, snapshotId, canWrite, c
   const [choice, setChoice] = useState<Choice | null>(null);
   const [step, setStep] = useState<'choose' | 'form'>('choose');
   const [ack, setAck] = useState(false);
+  const [renewal, setRenewal] = useState<ChangeInfo | null>(null);
+  const [renewError, setRenewError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
 
   if (q.isLoading) return <p className="text-sm text-muted-foreground">Analysing the website's HTTPS configuration…</p>;
   if (q.error || !q.data) return <ErrorText error={q.error ?? new Error('No analysis available.')} />;
@@ -70,7 +74,21 @@ export function ManageCertificate({ serverId, websiteId, snapshotId, canWrite, c
   const selected = choice ?? (replacing ? 'keep' : h.options.letsencrypt.ok ? 'letsencrypt' : 'custom');
   const needsAck = replacing && !!h.external;
 
-  if (step === 'form' && selected !== 'keep') {
+  if (renewal) return <ChangeFlow change={renewal} canWrite={canWrite} onClose={onClose} />;
+
+  async function renewNow(path: string) {
+    setBusy(true);
+    setRenewError(null);
+    try {
+      setRenewal(await api.post<ChangeInfo>(`/servers/${serverId}/certificates/renew`, { path }));
+    } catch (e) {
+      setRenewError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (step === 'form' && selected !== 'keep' && selected !== 'renew') {
     return (
       <div className="space-y-4">
         <HttpsForm
@@ -164,9 +182,14 @@ export function ManageCertificate({ serverId, websiteId, snapshotId, canWrite, c
                 <strong>Keep the current certificate</strong>
               </Option>
             )}
-            {!replacing && (
+            {replacing && h.options.renew.ok && (
+              <Option value="renew" option={h.options.renew}>
+                <strong>Renew now</strong> — get a fresh Let's Encrypt certificate for the same names. certbot already renews it automatically when 30 days are left.
+              </Option>
+            )}
+            {(!replacing || !h.options.renew.ok) && (
               <Option value="letsencrypt" option={h.options.letsencrypt}>
-                <strong>Let's Encrypt</strong> — free, automatic, renews itself. Every name must point to this server.
+                <strong>{replacing ? 'Replace with Let\'s Encrypt' : "Let's Encrypt"}</strong> — free, automatic, renews itself. Every name must point to this server.
               </Option>
             )}
             <Option value="custom" option={h.options.upload}>
@@ -178,18 +201,23 @@ export function ManageCertificate({ serverId, websiteId, snapshotId, canWrite, c
             <Option value="existing" option={h.options.existing}>
               <strong>Use a certificate already on this server</strong> — for example a wildcard another site uses; the list shows which names each one covers.
             </Option>
-            {replacing && !h.options.letsencrypt.ok && <p className="text-xs text-muted-foreground">Let's Encrypt: {h.options.letsencrypt.reason}</p>}
           </RadioGroup>
         </section>
       )}
 
+      <ErrorText error={renewError} />
       <div className="flex justify-end gap-2">
         <Button variant="outline" type="button" onClick={onClose}>
           {selected === 'keep' ? 'Close' : 'Cancel'}
         </Button>
         {!blocked && selected !== 'keep' && (
-          <Button type="button" disabled={!canWrite || (needsAck && !ack)} onClick={() => setStep('form')}>
-            Continue
+          <Button
+            type="button"
+            busy={busy}
+            disabled={!canWrite || (needsAck && !ack)}
+            onClick={() => (selected === 'renew' && h.options.renew.ok && h.options.renew.path ? renewNow(h.options.renew.path) : setStep('form'))}
+          >
+            {selected === 'renew' ? 'Check and preview' : 'Continue'}
           </Button>
         )}
       </div>

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fake ss for tests only: Nginx listening on 80 and 443.
+printf 'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=4242,fd=6))\n'
+printf 'LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=4242,fd=7))\n'

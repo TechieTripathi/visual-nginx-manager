@@ -237,7 +237,7 @@ export function HttpsForm({
       )}
       {method === 'letsencrypt' && (
         <Notice tone="info">
-          Three steps, each checked: add a challenge location → issue the certificate with certbot → switch the site to HTTPS. If certbot fails, only the harmless challenge location stays.
+          Three steps, each checked: add a challenge location → issue the certificate with certbot → {replacing ? 'point the site at it' : 'switch the site to HTTPS'}. Before anything changes, VNM checks certbot, port 80, DNS and conflicting server blocks. If certbot fails, only the harmless challenge location stays.
         </Notice>
       )}
       <ErrorText error={error} />

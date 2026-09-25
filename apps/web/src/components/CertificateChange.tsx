@@ -35,7 +35,9 @@ export function CertificateChange({ info }: { info: CertificateChangeInfo }) {
         <Card label="New" cert={info.next} />
       </div>
       <p className="text-sm text-muted-foreground">
-        Affected configuration: {info.serverBlocks} server block{info.serverBlocks === 1 ? '' : 's'}.
+        {info.serverBlocks > 0
+          ? `Affected configuration: ${info.serverBlocks} server block${info.serverBlocks === 1 ? '' : 's'}.`
+          : 'Renewed in place: the configuration keeps pointing at the same certificate files.'}
         {shared.length > 0 && ` ${shared.join(', ')} also use${shared.length === 1 ? 's' : ''} the current certificate and keep${shared.length === 1 ? 's' : ''} it.`}
       </p>
     </section>

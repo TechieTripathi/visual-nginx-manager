@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import type { CertificateView } from '../api';
+import { api, type ChangeInfo, type CertificateView } from '../api';
+import { ActionButton } from '../components/ActionButton';
 import { CertificateBadge } from '../components/CertificateBadge';
 import { ManageCertificate } from '../components/ManageCertificate';
 import { WorkTargetProvider } from '../components/WorkTarget';
@@ -55,7 +56,20 @@ export function CertificatesPage() {
               {c.subject ?? c.letsEncryptName ?? c.path.split('/').at(-2) ?? c.path}
             </span>
           }
-          actions={<CertificateBadge cert={c} />}
+          actions={
+            <span className="flex items-center gap-2">
+              <CertificateBadge cert={c} />
+              {c.source?.kind === 'letsencrypt' && c.state === 'ok' && (
+                <ActionButton
+                  label="Renew now"
+                  title={`Renew ${c.letsEncryptName ?? c.subject ?? c.path}`}
+                  size="sm"
+                  canWrite={snap.canWrite}
+                  create={() => api.post<ChangeInfo>(`/servers/${id}/certificates/renew`, { path: c.path })}
+                />
+              )}
+            </span>
+          }
         >
           {c.error && <p className="mb-3 text-sm text-red-800">{c.error}</p>}
           {c.source?.external && (
@@ -81,6 +95,7 @@ export function CertificatesPage() {
             <dd>
               {c.source?.autoRenew ? <Badge variant="success">Automatic</Badge> : null} {c.source?.renewalNote ?? c.renewal ?? '—'}
               {c.renewal && c.source?.kind === 'letsencrypt' && <span className="block text-xs text-muted-foreground">{c.renewal}</span>}
+              {c.nextRenewalCheck && <span className="block text-xs text-muted-foreground">Next renewal check: {new Date(c.nextRenewalCheck).toLocaleString()}</span>}
             </dd>
             <dt className="text-muted-foreground">Used by</dt>
             <dd className="space-y-0.5">
