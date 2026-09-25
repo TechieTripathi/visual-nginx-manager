@@ -26,7 +26,19 @@ export function ServerPage() {
 
   const model = snap?.model;
   const needsSetup = !s.hostKey || snap === null || params.get('connect') === '1' || (snap && !snap.canWrite && s.privilege === 'sudo-password');
-  const alerts = [...(snap?.problems.map((p) => ({ key: p, severity: 'warning' as const, message: p, source: undefined })) ?? []), ...(model?.issues.map((i, k) => ({ key: String(k), ...i })) ?? [])];
+  // US-704: certificates expiring within 30 days (or broken) are alerts too.
+  const certAlerts = (snap?.certificates ?? [])
+    .filter((c) => c.state !== 'ok' || (c.expiry && c.expiry.level !== 'valid'))
+    .map((c) => ({
+      key: `cert:${c.path}`,
+      severity: c.state !== 'ok' || c.expiry?.level === 'expired' || c.expiry?.level === 'critical' ? ('error' as const) : ('warning' as const),
+      message:
+        c.state !== 'ok'
+          ? `Certificate ${c.path}: ${c.error ?? c.state}`
+          : `Certificate for ${c.websites.map((w) => w.name).join(', ') || c.subject} ${c.expiry!.daysLeft < 0 ? `expired ${-c.expiry!.daysLeft} days ago` : `expires in ${c.expiry!.daysLeft} days`}`,
+      source: undefined,
+    }));
+  const alerts = [...certAlerts, ...(snap?.problems.map((p) => ({ key: p, severity: 'warning' as const, message: p, source: undefined })) ?? []), ...(model?.issues.map((i, k) => ({ key: String(k), ...i })) ?? [])];
 
   return (
     <div className="space-y-6">

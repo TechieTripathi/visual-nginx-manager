@@ -1,4 +1,4 @@
-import type { Impact, ModelIssue, NginxModel, Risk } from '@vnm/nginx';
+import type { Impact, LogSource, ModelIssue, NginxModel, ParsedLine, Risk } from '@vnm/nginx';
 
 export type { Impact, Risk };
 
@@ -75,9 +75,46 @@ export interface SnapshotInfo {
   files: { path: string; realPath: string; loaded: boolean; utf8: boolean; error?: string; lines: number }[];
   canWrite: boolean;
   privilege: Privilege;
+  /** Who manages Nginx here; VNM is read-only unless it is "native" (FR-404). */
+  environment: EnvironmentInfo | null;
+  certificates: CertificateView[];
+  logs: LogSource[];
 }
 
-export type { ModelIssue };
+export type { ModelIssue, LogSource, ParsedLine };
+
+export interface EnvironmentInfo {
+  manager: 'native' | 'docker' | 'panel' | 'unknown';
+  name?: string;
+  evidence: string[];
+  canModify: boolean;
+  reason: string;
+}
+
+export type ExpiryLevel = 'valid' | 'expiring' | 'soon' | 'critical' | 'expired';
+
+export interface CertificateView {
+  path: string;
+  state: 'ok' | 'missing' | 'unreadable' | 'invalid';
+  subject?: string;
+  names: string[];
+  issuer?: string;
+  validFrom?: string;
+  validTo?: string;
+  fingerprint?: string;
+  selfSigned?: boolean;
+  chainLength?: number;
+  letsEncryptName?: string;
+  renewal?: string;
+  websites: { id: string; name: string; uncovered: string[] }[];
+  error?: string;
+  expiry: { daysLeft: number; level: ExpiryLevel } | null;
+}
+
+export interface LogSourceInfo extends LogSource {
+  size: number | null;
+  modified: string | null;
+}
 
 export type ChangeStatus = 'previewed' | 'running' | 'applied' | 'applied-with-warnings' | 'partially-applied' | 'failed' | 'rolled-back' | 'rollback-failed' | 'cancelled';
 

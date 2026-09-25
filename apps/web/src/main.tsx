@@ -8,10 +8,12 @@ import { AppShell } from './components/AppShell';
 import { TooltipProvider } from './components/ui/tooltip';
 import './index.css';
 import { AddServerPage } from './pages/AddServerPage';
+import { CertificatesPage } from './pages/CertificatesPage';
 import { ConfigFilesPage } from './pages/ConfigFilesPage';
 import { ConnectionPage } from './pages/ConnectionPage';
 import { FilePage } from './pages/FilePage';
 import { HistoryPage } from './pages/HistoryPage';
+import { LogsPage } from './pages/LogsPage';
 import { ServerLayout } from './pages/ServerLayout';
 import { ServerPage } from './pages/ServerPage';
 import { ServersPage } from './pages/ServersPage';
@@ -36,6 +38,8 @@ function App() {
           <Route index element={<ServerPage />} />
           <Route path="websites" element={<WebsitesPage />} />
           <Route path="websites/:wid" element={<WebsitePage />} />
+          <Route path="certificates" element={<CertificatesPage />} />
+          <Route path="logs" element={<LogsPage />} />
           <Route path="files" element={<ConfigFilesPage />} />
           <Route path="files/view" element={<FilePage />} />
           <Route path="file" element={<LegacyFile />} />

@@ -1,0 +1,97 @@
+import { ShieldCheckIcon } from 'lucide-react';
+import { Link } from 'react-router';
+import { Badge } from '@/components/ui/badge';
+import type { CertificateView, ExpiryLevel } from '../api';
+import { EmptyState, Notice, PageHeader, Panel } from '../components/app';
+import { NotDiscovered } from './NotDiscovered';
+import { useServer } from './ServerLayout';
+
+const expiryView: Record<ExpiryLevel, { label: (d: number) => string; variant: 'success' | 'warning' | 'danger' }> = {
+  valid: { label: (d) => `Valid · ${d} days left`, variant: 'success' },
+  expiring: { label: (d) => `Expires in ${d} days`, variant: 'warning' },
+  soon: { label: (d) => `Expires in ${d} days`, variant: 'danger' },
+  critical: { label: (d) => `Expires in ${d} day${d === 1 ? '' : 's'}!`, variant: 'danger' },
+  expired: { label: (d) => `Expired ${-d} day${d === -1 ? '' : 's'} ago`, variant: 'danger' },
+};
+
+/** Status badge for a certificate (text, never colour alone). */
+export function CertificateBadge({ cert }: { cert: Pick<CertificateView, 'state' | 'expiry'> }) {
+  if (cert.state === 'missing') return <Badge variant="danger">Certificate file missing</Badge>;
+  if (cert.state !== 'ok' || !cert.expiry) return <Badge variant="danger">Certificate unreadable</Badge>;
+  const v = expiryView[cert.expiry.level];
+  return <Badge variant={v.variant}>{v.label(cert.expiry.daysLeft)}</Badge>;
+}
+
+const rank = (c: CertificateView) => (c.state !== 'ok' ? -1000 : (c.expiry?.daysLeft ?? 0));
+const date = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—');
+
+/** FR-408/409, US-704: every certificate the configuration uses, most urgent first. Metadata only, never keys. */
+export function CertificatesPage() {
+  const { id, snap } = useServer();
+  if (!snap) return <NotDiscovered title="Certificates" />;
+  const certs = [...snap.certificates].sort((a, b) => rank(a) - rank(b));
+  const urgent = certs.filter((c) => c.state !== 'ok' || (c.expiry && c.expiry.level !== 'valid'));
+
+  return (
+    <div className="space-y-4">
+      <PageHeader level={2} title="Certificates" description="HTTPS certificates used by this server's websites, with expiry and renewal. Private keys are never read." />
+      {urgent.length > 0 && (
+        <Notice tone={urgent.some((c) => c.state !== 'ok' || c.expiry?.level === 'expired' || c.expiry?.level === 'critical') ? 'danger' : 'warning'} title={`${urgent.length} certificate${urgent.length === 1 ? ' needs' : 's need'} attention`}>
+          Renew them before they expire, or visitors will see a security error.
+        </Notice>
+      )}
+      {certs.length === 0 && (
+        <EmptyState title="No HTTPS certificates">None of the enabled websites use HTTPS yet. Open a website and choose Enable HTTPS.</EmptyState>
+      )}
+      {certs.map((c) => (
+        <Panel
+          key={c.path}
+          title={
+            <span className="flex items-center gap-2">
+              <ShieldCheckIcon className="size-4 text-muted-foreground" aria-hidden />
+              {c.subject ?? c.letsEncryptName ?? c.path.split('/').at(-2) ?? c.path}
+            </span>
+          }
+          actions={<CertificateBadge cert={c} />}
+        >
+          {c.error && <p className="mb-3 text-sm text-red-800">{c.error}</p>}
+          <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[10rem_1fr]">
+            <dt className="text-muted-foreground">Names</dt>
+            <dd>{c.names.length ? c.names.join(', ') : '—'}</dd>
+            <dt className="text-muted-foreground">Issuer</dt>
+            <dd>
+              {c.issuer ?? '—'}
+              {c.selfSigned && <Badge variant="warning" className="ml-2">Self-signed</Badge>}
+            </dd>
+            <dt className="text-muted-foreground">Valid</dt>
+            <dd>
+              {date(c.validFrom)} → <strong>{date(c.validTo)}</strong>
+            </dd>
+            <dt className="text-muted-foreground">Renewal</dt>
+            <dd>{c.renewal ?? '—'}</dd>
+            <dt className="text-muted-foreground">Used by</dt>
+            <dd className="space-y-0.5">
+              {c.websites.map((w) => (
+                <div key={w.id}>
+                  <Link to={`/servers/${id}/websites/${w.id}`} className="text-primary hover:underline">
+                    {w.name}
+                  </Link>
+                  {w.uncovered.length > 0 && <span className="ml-2 text-xs text-red-800">not covered: {w.uncovered.join(', ')}</span>}
+                </div>
+              ))}
+            </dd>
+            <dt className="text-muted-foreground">File</dt>
+            <dd className="font-mono text-xs break-all">{c.path}</dd>
+            {c.fingerprint && (
+              <>
+                <dt className="text-muted-foreground">SHA-256</dt>
+                <dd className="font-mono text-xs break-all">{c.fingerprint}</dd>
+              </>
+            )}
+          </dl>
+        </Panel>
+      ))}
+      <p className="text-xs text-muted-foreground">Days left are counted from now; certificate files are re-read on each Refresh.</p>
+    </div>
+  );
+}
