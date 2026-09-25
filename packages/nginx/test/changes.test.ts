@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { applyEdits, applyPlanInMemory, ChangeRefused, planChange } from '../src/index.js';
-import { labAnalysis } from './helpers.js';
+import { analyze, applyEdits, applyPlanInMemory, ChangeRefused, planChange } from '../src/index.js';
+import { labAnalysis, labFiles } from './helpers.js';
 
 const API = '/etc/nginx/sites-available/api.lab.test.conf';
 
@@ -112,6 +112,14 @@ describe('website and route removal', () => {
     ]);
     expect(model.websites.find((w) => w.name === 'api.lab.test')).toMatchObject({ enabled: false });
     expect(model.websites.filter((w) => w.enabled).map((w) => w.name).sort()).toEqual(['app.lab.test', 'redirect.lab.test', 'static.lab.test']);
+  });
+
+  it('disables a site even when discovery only saw it through its link (older discovery data)', () => {
+    const files = labFiles().filter((f) => f.path !== API); // target not listed on its own
+    const old = analyze({ mainPath: '/etc/nginx/nginx.conf', files });
+    const w = old.model.websites.find((x) => x.name === 'api.lab.test')!;
+    const plan = planChange(old, { kind: 'disable-website', websiteId: w.id });
+    expect(applyPlanInMemory(old, plan).model.websites.find((x) => x.name === 'api.lab.test')).toMatchObject({ enabled: false });
   });
 
   it('enables a disabled website by linking it into sites-enabled', () => {
