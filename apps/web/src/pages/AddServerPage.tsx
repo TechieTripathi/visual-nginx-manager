@@ -2,7 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { api, type ServerInfo } from '../api';
-import { Alert, Button, Card, ErrorText, Field, Input, Textarea } from '../components/ui';
+import { Alert, Button, Card, ErrorText, Field, Input, PageHeader, Textarea } from '../components/ui';
 
 export function AddServerPage() {
   const nav = useNavigate();
@@ -44,7 +44,7 @@ export function AddServerPage() {
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
-      <h1 className="text-xl font-semibold">Connect a server</h1>
+      <PageHeader breadcrumbs={[{ label: 'Servers', to: '/' }, { label: 'Connect server' }]} title="Connect a server" />
       <Alert tone="blue">
         Connecting is read-only. VNM inspects the server and changes nothing until you preview and apply a change. Credentials are
         encrypted on this machine and never sent back to the browser.
@@ -52,11 +52,11 @@ export function AddServerPage() {
       <Card>
         <form onSubmit={submit} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Display name">
-              <Input value={form.name} onChange={set('name')} placeholder="my-production-server" />
-            </Field>
             <Field label="Host or IP">
-              <Input value={form.host} onChange={set('host')} required placeholder="203.0.113.10" autoComplete="off" />
+              <Input value={form.host} onChange={set('host')} required placeholder="203.0.113.10" autoComplete="off" autoFocus />
+            </Field>
+            <Field label="Display name" hint="Optional. Defaults to the host.">
+              <Input value={form.name} onChange={set('name')} placeholder="my-production-server" />
             </Field>
             <Field label="SSH port">
               <Input value={form.port} onChange={set('port')} type="number" min={1} max={65535} required />
