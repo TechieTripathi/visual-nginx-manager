@@ -75,7 +75,7 @@ export function Modal({ title, description, onClose, children, wide }: { title: 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className={cn('max-h-[calc(100dvh-2rem)] overflow-y-auto', wide ? 'sm:max-w-3xl' : 'sm:max-w-lg')}>
-        <DialogHeader>
+        <DialogHeader className="pr-6 text-left">
           <DialogTitle>{title}</DialogTitle>
           {description ? <DialogDescription>{description}</DialogDescription> : <DialogDescription className="sr-only">{title}</DialogDescription>}
         </DialogHeader>

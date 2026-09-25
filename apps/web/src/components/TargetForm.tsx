@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
+import { ArrowRightIcon } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { api, type ChangeInfo, type ChangeRequest, type DnsCheck, type TargetInput } from '../api';
 import { ChangeFlow } from './ChangeFlow';
+import { TargetSummary } from './WorkTarget';
 import { ErrorText, Field } from './app';
 
 const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -52,6 +54,7 @@ export function TargetChange({
   serverId,
   canWrite,
   initial,
+  current,
   withDomain,
   toRequest,
   onClose,
@@ -59,6 +62,8 @@ export function TargetChange({
   serverId: string;
   canWrite: boolean;
   initial?: Partial<TargetInput>;
+  /** The route's target today, shown next to the new one. */
+  current?: string;
   withDomain?: boolean;
   toRequest: (target: TargetInput, domain: string) => ChangeRequest;
   onClose: () => void;
@@ -86,43 +91,63 @@ export function TargetChange({
 
   if (change) return <ChangeFlow change={change} canWrite={canWrite} onClose={onClose} />;
 
+  const url = `${scheme}://${host.trim() || 'host'}${port ? `:${port}` : ''}`;
   return (
-    <form onSubmit={preview} className="space-y-4">
+    <form onSubmit={preview} className="space-y-5">
+      <TargetSummary />
       {withDomain && (
         <Field label="Domain" hint="The DNS name visitors use. It should point to this server.">
           <Input value={domain} onChange={(e) => setDomain(e.target.value)} required placeholder="api.example.com" autoFocus />
           <DomainDns serverId={serverId} domain={domain} />
         </Field>
       )}
-      <div className="grid grid-cols-[6.5rem_1fr_6.5rem] gap-2">
-        <Field label="Backend protocol">
-          <Select value={scheme} onValueChange={(v) => setScheme(v as 'http' | 'https')}>
-            <SelectTrigger className="w-full" aria-label="Backend protocol">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="http">http</SelectItem>
-              <SelectItem value="https">https</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
-        <Field label="Backend host">
-          <Input value={host} onChange={(e) => setHost(e.target.value)} required />
-        </Field>
-        <Field label="Port">
-          <Input value={port} onChange={(e) => setPort(e.target.value)} type="number" min={1} max={65535} required autoFocus={!withDomain} />
-        </Field>
-      </div>
-      <p className="-mt-2 text-xs text-muted-foreground">
-        How Nginx talks to your app, usually <span className="font-mono">http</span> for apps on this server. This is not the website's HTTPS — use{' '}
-        <strong>Enable HTTPS</strong> on the website page for that.
-      </p>
+
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-medium">Your app</legend>
+        <p className="text-xs text-muted-foreground">Where Nginx sends each request. Usually an app running on this server.</p>
+        <div className="grid grid-cols-[6rem_minmax(0,1fr)_6rem] items-end gap-2 pt-1">
+          <Field label="Protocol">
+            <Select value={scheme} onValueChange={(v) => setScheme(v as 'http' | 'https')}>
+              <SelectTrigger className="w-full" aria-label="Protocol">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="http">http</SelectItem>
+                <SelectItem value="https">https</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          <Field label="Host">
+            <Input value={host} onChange={(e) => setHost(e.target.value)} required spellCheck={false} />
+          </Field>
+          <Field label="Port">
+            <Input value={port} onChange={(e) => setPort(e.target.value)} type="number" min={1} max={65535} required placeholder="3000" autoFocus={!withDomain} />
+          </Field>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Protocol is how Nginx talks to your app, usually <span className="font-mono">http</span>. It is not the website's HTTPS: turn that on with <strong>Enable HTTPS</strong> on the website page.
+        </p>
+      </fieldset>
+
+      {host.trim() && port && (
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border bg-muted/50 px-3 py-2 font-mono text-xs" aria-live="polite">
+          <span className="font-sans text-muted-foreground">{withDomain ? 'Visitors to' : current ? 'Target' : 'Requests go to'}</span>
+          {(withDomain || current) && (
+            <>
+              <span className={current ? 'break-all text-muted-foreground line-through' : 'break-all'}>{withDomain ? domain.trim() || 'your domain' : current}</span>
+              <ArrowRightIcon className="size-3.5 text-muted-foreground" aria-label={current ? 'changes to' : 'go to'} />
+            </>
+          )}
+          <span className="break-all">{url}</span>
+        </p>
+      )}
+
       <ErrorText error={error} />
       <div className="flex justify-end gap-2">
         <Button variant="outline" type="button" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" variant="default" busy={busy}>
+        <Button type="submit" busy={busy}>
           Preview change
         </Button>
       </div>
