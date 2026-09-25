@@ -117,25 +117,74 @@ function acmeBlock(ind: string, unit: string, nl: string): string {
 const hasAcme = (s: ServerBlock) => s.routes.some((r) => r.path === ACME_PATH);
 const onPort80 = (s: ServerBlock) => s.listen.some((l) => (l.port ?? 80) === 80);
 
+/** Enabled blocks of the website with a plain-HTTP listen on port 80 (where Let's Encrypt checks). */
+function port80Blocks(a: Analysis, website: Website): Block[] {
+  return a.model.servers
+    .filter((s) => s.enabled && website.serverIds.includes(s.id) && s.listen.some((l) => !l.ssl && !l.unix && (l.port ?? 80) === 80))
+    .map((s) => blockOf(a, s));
+}
+
 /**
- * Step 1 of Let's Encrypt: serve challenge files from the shared webroot in every block that
- * answers on port 80. Returns null if they all do already.
+ * Step 1 of Let's Encrypt: serve challenge files from the shared webroot in every block of the
+ * site that answers on port 80. A block that redirects with a server-level `return` gets it moved
+ * into `location / { … }`, because a server-level return would answer the challenge too. Returns
+ * null if every block already serves challenges.
  */
 export function planAcmeLocation(a: Analysis, websiteId: string): ChangePlan | null {
-  const site = httpOnlySite(a, websiteId);
-  const targets = site.http.filter((b) => onPort80(b.server));
+  const site = siteOf(a, websiteId);
+  const targets = port80Blocks(a, site.website);
   if (!targets.length) {
-    const ports = [...new Set(site.http.flatMap((b) => b.server.listen.map((l) => l.port)))].join(', ');
+    const ports = [...new Set([...site.http, ...site.https].flatMap((b) => b.server.listen.map((l) => l.port)))].join(', ');
     throw new ChangeRefused(`${site.website.name} listens on port ${ports}, but Let's Encrypt checks domains on port 80. Use your own certificate instead.`);
   }
   const edits = new FileEdits();
-  for (const b of targets.filter((b) => !hasAcme(b.server))) {
-    const { at, prefix } = beforeClose(b, b.node.d.blockClose!);
-    edits.add(b, { start: at, end: at, text: `${prefix}${acmeBlock(b.childIndent, unitOf(b), b.nl)}` });
+  for (const b of targets) {
+    const serverReturn = b.node.children.find((c) => c.d.name === 'return' && c.d.block === undefined);
+    if (serverReturn && serverReturn.file !== b.file) throw new ChangeRefused(`The port-80 block of ${site.website.name} redirects from the shared file ${serverReturn.file}; VNM won't change it.`);
+    const hasIf = b.node.children.some((c) => c.d.name === 'if' && c.d.block !== undefined);
+    if (hasIf || (b.server.type === 'redirect' && !serverReturn && !b.server.routes.some((r) => r.path === '/' && r.redirect))) {
+      throw new ChangeRefused(`The port-80 block of ${site.website.name} redirects with an "if" rule (Certbot style), which VNM does not edit. For a certbot certificate, use Renew instead.`);
+    }
+    if (serverReturn && b.server.routes.some((r) => r.path !== ACME_PATH)) {
+      throw new ChangeRefused(`The port-80 block of ${site.website.name} has a server-level "return" and other locations; VNM won't reorder it.`);
+    }
+    if (hasAcme(b.server) && !serverReturn) continue;
+    const unit = unitOf(b);
+    if (serverReturn) {
+      // `return 301 …;` (server level) → `location / { return 301 …; }`, same line and indentation.
+      const text = `location / {${b.nl}${b.childIndent}${unit}${b.text.slice(serverReturn.d.start, serverReturn.d.end)}${b.nl}${b.childIndent}}`;
+      edits.add(b, { start: serverReturn.d.start, end: serverReturn.d.end, text });
+    }
+    if (!hasAcme(b.server)) {
+      const { at, prefix } = beforeClose(b, b.node.d.blockClose!);
+      edits.add(b, { start: at, end: at, text: `${prefix}${acmeBlock(b.childIndent, unit, b.nl)}` });
+    }
   }
   const changes = edits.changes();
   if (!changes.length) return null;
   return { summary: `${site.website.name}: serve Let's Encrypt challenges from ${ACME_WEBROOT}`, changes, expected: [], warnings: [] };
+}
+
+/** G4 for the challenge location: every port-80 block serves challenges, and nothing else changes behaviour. */
+export function checkAcmeLocation(websiteId: string, before: Analysis, after: Analysis): void {
+  const w = before.model.websites.find((x) => x.id === websiteId)!;
+  const now = sameWebsite(before.model, after.model, websiteId);
+  if (!now) fail('the website would disappear');
+  const route = (r: ServerBlock['routes'][number]) => `${r.match} ${r.path} ${r.target?.raw ?? r.root ?? r.redirect?.url ?? r.type}`;
+  for (const b of port80Blocks(before, w)) {
+    const s = after.model.servers.find((x) => x.enabled && x.scopeKey === b.server.scopeKey);
+    if (!s || !hasAcme(s)) fail('a port-80 block would not serve the challenge files');
+    const keep = b.server.routes.map(route);
+    const nowRoutes = s!.routes.map(route);
+    if (keep.some((r) => !nowRoutes.includes(r))) fail('adding the challenge location would change existing routes');
+    if (b.server.redirect) {
+      const moved = s!.routes.find((r) => r.path === '/' && r.match === 'prefix' && r.redirect?.url === b.server.redirect!.url && r.redirect.code === b.server.redirect!.code);
+      if (!moved || s!.redirect) fail('the redirect would not be kept');
+    }
+    if (s!.httpsRedirect !== b.server.httpsRedirect) fail('the HTTP → HTTPS redirect would change');
+    const extra = nowRoutes.filter((r) => !keep.includes(r) && !r.includes(ACME_PATH) && !(b.server.redirect && r.startsWith('prefix / ')));
+    if (extra.length) fail('adding the challenge location would add other routes');
+  }
 }
 
 export interface HttpsConfigInput {

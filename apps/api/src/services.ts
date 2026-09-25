@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, factsDiff, httpsAnalysis, impactOf, isValidDomain, planChange, semanticDiff, type Analysis, type ChangePlan, type ChangeRequest } from '@vnm/nginx';
+import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, factsDiff, httpsAnalysis, impactOf, isValidDomain, planChange, semanticDiff, type Analysis, type ChangePlan, type ChangeRequest, type DiffEntry, type FactChange } from '@vnm/nginx';
 import { CertificateRejected, checkCustomCertificate, covers, expiryOf, type CertificateInfo } from './certs.js';
 import { config } from './config.js';
 import { encrypt } from './crypto.js';
@@ -9,6 +9,7 @@ import { analysisFromSnapshot, discover, sha256, type NginxInfo, type SnapshotFi
 import { checkDomain } from './dns.js';
 import { certificatesView } from './observe.js';
 import { pfxToPem } from './pfx.js';
+import { reachPort80 } from './reach.js';
 import type { EnvironmentInfo } from './environment.js';
 import { Change, Snapshot, type ServerDoc } from './models.js';
 import { simulate, type Phase, type PlannedFile } from './pipeline.js';
@@ -205,13 +206,20 @@ export async function websiteHttps(server: ServerDoc, websiteId: string) {
       : mode === 'replace'
         ? attempt(() => planChange(analysis, { kind: 'replace-certificate', websiteId, ...placeholder }))
         : attempt(() => planChange(analysis, { kind: 'enable-https-config', websiteId, ...placeholder, redirect: true, acme: false }));
+  const currentLe = current.find((c) => c.source?.kind === 'letsencrypt');
   const letsencrypt: Option = !own.ok
     ? own
-    : mode === 'replace'
-      ? { ok: false, reason: "Switching a site that already has HTTPS to Let's Encrypt is not supported yet." }
+    : currentLe
+      ? { ok: false, reason: 'The site already uses a Let\'s Encrypt certificate; use Renew now instead.' }
       : w.domains.some((d) => d.includes('*'))
         ? { ok: false, reason: 'Wildcard names need a DNS challenge, which VNM does not support.' }
         : attempt(() => planChange(analysis, { kind: 'add-acme-location', websiteId }));
+  const renew: Option & { path?: string } =
+    env && env.canModify === false
+      ? { ok: false, reason: env.reason ?? 'VNM is read-only on this server.' }
+      : currentLe
+        ? { ok: true, path: currentLe.path }
+        : { ok: false, reason: 'Only Let\'s Encrypt certificates can be renewed by VNM.' };
   const tlsBlocks = h.blocks.filter((b) => b.tls).length;
   const httpBlocks = h.blocks.filter((b) => !b.tls && !b.redirectOnly).length;
   const external = current.find((c) => c.source?.external);
@@ -224,7 +232,7 @@ export async function websiteHttps(server: ServerDoc, websiteId: string) {
     current,
     sharedWith,
     affected: { serverBlocks: mode === 'replace' ? tlsBlocks : httpBlocks, certificates: current.length },
-    options: { letsencrypt, upload: own, existing: own },
+    options: { letsencrypt, upload: own, existing: own, renew },
     external: external?.source ? { label: external.source.label, note: external.source.renewalNote } : null,
   };
 }
@@ -242,6 +250,53 @@ export function keyForCertificate(a: Analysis, certPath: string): string | undef
 }
 
 const EMAIL = /^[^\s@]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,}$/i;
+
+/**
+ * Everything Let's Encrypt needs before VNM asks it for a certificate (certificate spec §4): certbot
+ * installed, Nginx listening on port 80, no other server block answering the names on port 80, DNS
+ * pointing here, and port 80 reachable from outside. Refuses with what to fix; returns warnings.
+ */
+async function letsEncryptPrechecks(server: ServerDoc, snap: { ports?: unknown }, analysis: Analysis, websiteIds: string[], domains: string[]): Promise<string[]> {
+  const warnings: string[] = [];
+  const wild = domains.filter((d) => d.includes('*'));
+  if (wild.length) throw new ChangeRefused(`${wild.join(', ')} is a wildcard name. Let's Encrypt issues wildcards only with a DNS challenge, which VNM does not support. Use your own certificate instead.`);
+  const session = await getSession(server);
+  const version = await session.remote.run(['certbot', '--version']);
+  if (version.code !== 0) {
+    throw new ChangeRefused('certbot is not installed on this server. Install it with "sudo apt install certbot" (Ubuntu/Debian), then try again. VNM does not install software for you.');
+  }
+  const listeners = (snap.ports as { port: number; process?: string }[] | undefined) ?? [];
+  if (listeners.length && !listeners.some((l) => l.port === 80)) {
+    throw new ChangeRefused("Nothing on this server listens on port 80, where Let's Encrypt checks the domain. Nginx needs a server block with \"listen 80\" for these names.");
+  }
+  for (const d of domains) {
+    // Two blocks claiming a name on port 80: Nginx uses only one ("conflicting server name"), which may not serve the challenge.
+    const on80 = analysis.model.servers.filter((s) => s.enabled && s.domains.includes(d) && s.listen.some((l) => !l.ssl && !l.unix && (l.port ?? 80) === 80));
+    if (on80.length > 1) {
+      throw new ChangeRefused(`${on80.length} server blocks answer ${d} on port 80 (${on80.map((s) => `${s.source.file}:${s.source.line}`).join(', ')}), so Let's Encrypt's check could reach the wrong one. Remove or merge the extra block first.`);
+    }
+  }
+  // Let's Encrypt must reach this server for every name, or issuance fails (and counts against rate limits).
+  const checks = await Promise.all(domains.map((d) => domainCheck(server, d)));
+  const bad = checks.filter((c) => c.status !== 'points-here');
+  if (bad.length) throw new ChangeRefused(`Let's Encrypt could not validate ${bad.map((b) => b.domain).join(', ')} yet: ${bad.map((b) => b.message).join(' ')}`);
+  for (const c of checks) if (c.addresses.some((a) => !c.serverAddresses.includes(a))) warnings.push(`DNS: ${c.message}`);
+  const reach = await Promise.all(domains.map(async (d) => ({ d, r: await reachPort80(d) })));
+  for (const { d, r } of reach.filter((x) => !x.r.ok)) {
+    warnings.push(`Could not reach http://${d} from this computer: ${r.reason}. If port 80 is closed to the internet, Let's Encrypt will fail too (only the harmless challenge location would stay).`);
+  }
+  return warnings;
+}
+
+const certbotArgs = (certName: string, domains: string[], email: string | undefined, force: boolean) => [
+  'certonly', '--webroot', '-w', ACME_WEBROOT, '--cert-name', certName,
+  ...domains.flatMap((d) => ['-d', d]),
+  '--non-interactive', '--agree-tos', force ? '--force-renewal' : '--keep-until-expiring',
+  // Renewals must reload Nginx, or renewed certificates are never served.
+  '--deploy-hook', 'systemctl reload nginx',
+  ...(email ? ['-m', email] : ['--register-unsafely-without-email']),
+  ...(process.env.VNM_LE_STAGING ? ['--test-cert'] : []),
+];
 
 /** FR-902/903/906: enable HTTPS with Let's Encrypt (3 steps) or with the operator's own certificate. */
 export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
@@ -286,43 +341,30 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
   };
 
   if (input.method === 'letsencrypt') {
-    if (replacing) throw new ChangeRefused(`${w.name} already has HTTPS. Switching an existing site to Let's Encrypt is not supported yet; upload a certificate or pick one already on the server instead.`);
-    if (w.domains.some((d) => d.includes('*'))) throw new ChangeRefused('Wildcard names need a DNS challenge, which VNM does not support. Use your own certificate instead.');
     if (input.email && !EMAIL.test(input.email)) throw new ChangeRefused(`"${input.email}" is not a valid email address.`);
-    // Refuse sites Let's Encrypt can't validate (no port 80) before calling out to anything.
-    const planA = planChange(analysis, { kind: 'add-acme-location', websiteId: w.id });
-    const version = await session.remote.run(['certbot', '--version']);
-    if (version.code !== 0) {
-      throw new ChangeRefused('certbot is not installed on this server. Install it with "sudo apt install certbot" (Ubuntu/Debian), then try again. VNM does not install software for you.');
+    if (replacing) {
+      const inUse = new Set(httpsAnalysis(analysis, w.id).certificates);
+      const le = certificatesView(snap).find((c) => inUse.has(c.path) && c.source.kind === 'letsencrypt');
+      if (le) throw new ChangeRefused(`${w.name} already uses a Let's Encrypt certificate. Use Renew now on the Certificates page instead.`);
     }
-    // Let's Encrypt must reach this server for every name, or issuance fails (and counts against rate limits).
-    const checks = await Promise.all(domains.map((d) => domainCheck(server, d)));
-    const bad = checks.filter((c) => c.status !== 'points-here');
-    if (bad.length) throw new ChangeRefused(`Let's Encrypt can't verify these names yet: ${bad.map((b) => b.message).join(' ')}`);
-    for (const c of checks) if (c.addresses.some((a) => !c.serverAddresses.includes(a))) warnings.push(`DNS: ${c.message}`);
+    warnings.push(...(await letsEncryptPrechecks(server, snap, analysis, [w.id], domains)));
+    const planA = planChange(analysis, { kind: 'add-acme-location', websiteId: w.id });
 
     const a1 = planA.changes.length ? applyPlanInMemory(analysis, planA) : analysis;
     const w1 = a1.model.websites.find((x) => x.enabled && x.name === w.name)!;
     const live = `${config.letsencryptLive}/${certName}`;
-    const planB = planChange(a1, { kind: 'enable-https-config', websiteId: w1.id, certificate: `${live}/fullchain.pem`, key: `${live}/privkey.pem`, redirect: input.redirect, acme: true });
-    warnings.push(...planB.warnings);
+    const planB = replacing
+      ? planChange(a1, { kind: 'replace-certificate', websiteId: w1.id, certificate: `${live}/fullchain.pem`, key: `${live}/privkey.pem` })
+      : planChange(a1, { kind: 'enable-https-config', websiteId: w1.id, certificate: `${live}/fullchain.pem`, key: `${live}/privkey.pem`, redirect: input.redirect, acme: true });
+    warnings.push(...planB.warnings.filter((x) => !/Let's Encrypt one/.test(x)));
     configPlan = planB;
-    const certbot = [
-      'certonly', '--webroot', '-w', ACME_WEBROOT, '--cert-name', certName,
-      ...domains.flatMap((d) => ['-d', d]),
-      '--non-interactive', '--agree-tos', '--keep-until-expiring',
-      // Renewals must reload Nginx, or renewed certificates are never served.
-      '--deploy-hook', 'systemctl reload nginx',
-      ...(input.email ? ['-m', input.email] : ['--register-unsafely-without-email']),
-      ...(process.env.VNM_LE_STAGING ? ['--test-cert'] : []),
-    ];
     phases = [
       ...(planA.changes.length ? [{ title: 'Challenge location', files: planA.changes, expected: planA.expected, expectedFacts: planA.facts, baseHashes: baseHashes(planA.changes) }] : []),
-      { title: 'Certificate', certbot, mkdirs: [{ path: ACME_WEBROOT, mode: '0755' as const }] },
-      { title: 'Enable HTTPS', files: planB.changes, expected: planB.expected, expectedFacts: planB.facts, baseHashes: baseHashes(planB.changes) },
+      { title: 'Certificate', certbot: certbotArgs(certName, domains, input.email, false), mkdirs: [{ path: ACME_WEBROOT, mode: '0755' as const }] },
+      { title, files: planB.changes, expected: planB.expected, expectedFacts: planB.facts, baseHashes: baseHashes(planB.changes), servedCertificate: { fingerprint: 'issued', domains } },
     ];
     next = { names: domains, path: `${live}/fullchain.pem`, source: "Let's Encrypt (issued during the change, valid 90 days, renewed automatically)" };
-    summary = `Enable HTTPS for ${w.name} with Let's Encrypt (${domains.join(', ')})${redirectNote}`;
+    summary = `${replacing ? 'Replace the certificate of' : 'Enable HTTPS for'} ${w.name} with Let's Encrypt (${domains.join(', ')})${redirectNote}`;
     if (!input.email) warnings.push('No email given: Let\'s Encrypt cannot warn you if renewal ever fails.');
   } else if (input.method === 'existing') {
     const path = input.certificatePath ?? '';
@@ -396,6 +438,75 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
     expected: phases.at(-1)?.expected ?? [],
     baseHashes: {},
     phases,
+  });
+}
+
+/**
+ * Certificate spec §10: renew a Let's Encrypt certificate now. Same phases as issuing: challenge
+ * location where missing → `certbot certonly --webroot --force-renewal` (same certificate name, so the
+ * config keeps pointing at it) → reload → check that Nginx serves the renewed certificate.
+ */
+export async function createRenewChange(server: ServerDoc, certificatePath: string) {
+  const snap = await latestSnapshot(server._id);
+  if (!snap?.model) throw new NotReady('Run discovery first.');
+  assertModifiable(snap);
+  const cert = certificatesView(snap).find((c) => c.path === certificatePath);
+  if (!cert) throw new ChangeRefused('That certificate is not among the ones found on this server. Refresh discovery and try again.');
+  if (cert.source.kind !== 'letsencrypt' || !cert.letsEncryptName) {
+    throw new ChangeRefused(cert.source.external ? `${cert.source.label} manages this certificate; renew it there.` : 'Only Let\'s Encrypt certificates can be renewed by VNM. For other certificates, get a new one from your provider and use Replace certificate.');
+  }
+  const session = await getSession(server);
+  if (!session.remote.canWrite) throw new ChangeRefused('This connection is read-only, so the certificate cannot be renewed.');
+  const names = cert.names.length ? cert.names : [cert.letsEncryptName];
+  let analysis = analysisFromSnapshot(snap as never);
+  // Every name on the certificate must be served here, or Let's Encrypt can't validate it.
+  const siteIds = cert.websites.map((w) => w.id);
+  const served = new Set(analysis.model.websites.filter((w) => siteIds.includes(w.id)).flatMap((w) => w.domains));
+  const orphan = names.filter((n) => !served.has(n));
+  if (orphan.length) throw new ChangeRefused(`The certificate also covers ${orphan.join(', ')}, which no website on this server using it serves, so Let's Encrypt could not validate ${orphan.length === 1 ? 'it' : 'them'} here.`);
+  const warnings = await letsEncryptPrechecks(server, snap, analysis, siteIds, names);
+
+  const acmeFiles: PlannedFile[] = [];
+  let acmeFacts: FactChange[] = [];
+  let acmeExpected: DiffEntry[] = [];
+  for (const id of siteIds) {
+    const w = analysis.model.websites.find((x) => x.id === id);
+    if (!w) continue;
+    const p = planChange(analysis, { kind: 'add-acme-location', websiteId: w.id });
+    if (!p.changes.length) continue;
+    acmeFiles.push(...p.changes);
+    acmeFacts = [...acmeFacts, ...(p.facts ?? [])];
+    acmeExpected = [...acmeExpected, ...p.expected];
+    analysis = applyPlanInMemory(analysis, p);
+  }
+  // Several sites in one file: keep one change per file (the last "after", the first "before").
+  const byPath = new Map<string, PlannedFile>();
+  for (const f of acmeFiles) byPath.set(f.path, byPath.has(f.path) ? { ...f, before: byPath.get(f.path)!.before } : f);
+  const files = [...byPath.values()];
+  const days = cert.expiry?.daysLeft ?? 0;
+  if (days > 30) warnings.push(`The certificate is still valid for ${days} days and certbot would renew it automatically at 30 days. Renewing now counts against Let's Encrypt's limit of 5 renewals per week for the same names.`);
+  const phases: Phase[] = [
+    ...(files.length ? [{ title: 'Challenge location', files, expected: acmeExpected, expectedFacts: acmeFacts, baseHashes: baseHashes(files) }] : []),
+    { title: 'Certificate', certbot: certbotArgs(cert.letsEncryptName, names, undefined, true), mkdirs: [{ path: ACME_WEBROOT, mode: '0755' as const }] },
+    { title: 'Activate', reloadOnly: true, servedCertificate: { fingerprint: 'issued', domains: names } },
+  ];
+  // certbot keeps the registration email from the first issuance; --register-unsafely-without-email only applies to new accounts.
+  return Change.create({
+    serverId: server._id,
+    snapshotId: snap._id,
+    request: { kind: 'renew-certificate', certificatePath },
+    summary: `Renew the Let's Encrypt certificate ${cert.letsEncryptName} (${names.join(', ')})`,
+    diff: unifiedDiff(files),
+    warnings,
+    files,
+    expected: [],
+    baseHashes: {},
+    phases,
+    certificate: {
+      current: [{ path: cert.path, subject: cert.subject, issuer: cert.issuer, names: cert.names, validTo: cert.validTo, source: cert.source.label, sharedWith: [] }],
+      next: { path: cert.path, names, source: "Let's Encrypt (renewed now, valid 90 days)" },
+      serverBlocks: 0,
+    },
   });
 }
 

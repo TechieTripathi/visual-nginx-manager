@@ -4,7 +4,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import mongoose from 'mongoose';
@@ -12,6 +12,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { confDir, createFakeHost, destroyFakeHost, fake, reloads, siteFile, state } from './fakehost/fakehost.js';
 
 vi.mock('../src/ssh/sessions.js', async () => (await import('./fakehost/fakehost.js')).sessionsMock);
+const reachFail = vi.hoisted(() => ({ domains: new Set<string>() }));
+vi.mock('../src/reach.js', () => ({ reachPort80: async (d: string) => (reachFail.domains.has(d) ? { ok: false, reason: 'the connection timed out (a firewall may block port 80)' } : { ok: true }) }));
 vi.mock('../src/dns.js', () => ({
   checkDomain: async (domain: string) => ({ domain, status: 'points-here', addresses: ['192.0.2.10'], serverAddresses: ['192.0.2.10'], message: `${domain} → 192.0.2.10 (this server).`, nameservers: null }),
 }));
@@ -22,7 +24,7 @@ const { config } = await import('../src/config.js');
 const { encrypt, setMasterKeyForTests } = await import('../src/crypto.js');
 const { Change, Server } = await import('../src/models.js');
 const { runChange } = await import('../src/pipeline.js');
-const { createChange, createHttpsChange, createRestore, createServiceChange, runDiscovery, websiteHttps } = await import('../src/services.js');
+const { createChange, createHttpsChange, createRenewChange, createRestore, createServiceChange, runDiscovery, websiteHttps } = await import('../src/services.js');
 
 let mongoUp = true;
 let server: InstanceType<typeof Server>;
@@ -204,6 +206,7 @@ describe('pipeline: HTTPS', () => {
     writeFileSync(state('certbot-fail'), '');
     const d = await apply(await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'letsencrypt', redirect: true }));
     expect(d.status).toBe('partially-applied');
+    expect(d.error).toContain("Let's Encrypt reached api.lab.test, but the challenge file was not served");
     expect(readFileSync(API(), 'utf8')).toContain('/.well-known/acme-challenge/');
     await discover();
     const r = await apply(await createRestore(server as never, String(d._id)));
@@ -265,7 +268,6 @@ describe('pipeline: replace certificate / existing / .pfx', () => {
     expect(statSync(now.key).mode & 0o777).toBe(0o600);
     expect(statSync(now.cert).mode & 0o777).toBe(0o644);
     expect(existsSync(old.cert) && existsSync(old.key)).toBe(true);
-    await expect(createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'letsencrypt', redirect: true })).rejects.toThrow(/already has HTTPS/);
   });
 
   it('never reloads when nginx -t rejects the new certificate, and puts the config back', async () => {
@@ -317,7 +319,8 @@ describe('pipeline: replace certificate / existing / .pfx', () => {
     const now = await websiteHttps(server as never, (await site('api.lab.test')).id);
     expect(now).toMatchObject({ mode: 'replace', https: true, httpToHttps: true, affected: { serverBlocks: 1, certificates: 1 }, external: null });
     expect(now.current[0]).toMatchObject({ path: old.cert, source: { kind: 'vnm', label: 'Uploaded with VNM' } });
-    expect(now.options.letsencrypt).toMatchObject({ ok: false, reason: expect.stringContaining('not supported yet') });
+    expect(now.options.letsencrypt.ok).toBe(true); // an uploaded certificate can be replaced by Let's Encrypt
+    expect(now.options.renew).toMatchObject({ ok: false });
     expect(now.options.upload.ok).toBe(true);
     expect(now.detected).toEqual(expect.arrayContaining(['1 HTTPS server block', 'HTTP → HTTPS redirect', 'Existing certificate']));
   });
@@ -358,5 +361,59 @@ describe('pipeline: replace certificate / existing / .pfx', () => {
     const d = await apply(await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...makeCert(['api.lab.test']), redirect: true }));
     expect(d.status, d.error ?? '').toBe('applied');
     expect((d.steps as { step: string; status: string; detail: string }[]).find((x) => x.step.includes('certificate Nginx serves'))).toMatchObject({ status: 'ok', detail: 'api.lab.test: new certificate' });
+  });
+
+  it("replaces an uploaded certificate with Let's Encrypt: challenge location in the redirect block → certbot → switch → served check", async () => {
+    await withHttps();
+    const id = (await site('api.lab.test')).id;
+    expect((await websiteHttps(server as never, id)).options.letsencrypt.ok).toBe(true);
+    const c = await createHttpsChange(server as never, { websiteId: id, method: 'letsencrypt', email: 'ops@example.com', redirect: true });
+    expect((c.phases as { title: string }[]).map((p) => p.title)).toEqual(['Challenge location', 'Certificate', 'Replace certificate']);
+    const d = await apply(c);
+    expect(d.status, d.error ?? '').toBe('applied');
+    const conf = readFileSync(API(), 'utf8');
+    expect(conf).toContain(`ssl_certificate ${config.letsencryptLive}/api.lab.test/fullchain.pem;`);
+    expect(conf).toContain('location ^~ /.well-known/acme-challenge/');
+    expect((d.steps as { step: string; detail: string }[]).find((x) => x.step.includes('certificate Nginx serves'))?.detail).toBe('api.lab.test: new certificate');
+    await discover();
+    const again = await websiteHttps(server as never, id);
+    expect(again.options.letsencrypt).toMatchObject({ ok: false, reason: expect.stringContaining('Renew now') });
+    expect(again.options.renew).toMatchObject({ ok: true, path: `${config.letsencryptLive}/api.lab.test/fullchain.pem` });
+    await expect(createHttpsChange(server as never, { websiteId: id, method: 'letsencrypt', redirect: true })).rejects.toThrow(/Renew now/);
+  });
+
+  it('Renew now: certbot --force-renewal for the same name, reload, and the renewed certificate is served', async () => {
+    const d0 = await apply(await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'letsencrypt', redirect: true }));
+    expect(d0.status, d0.error ?? '').toBe('applied');
+    await discover();
+    const live = `${config.letsencryptLive}/api.lab.test/fullchain.pem`;
+    const before = readFileSync(live, 'utf8');
+    const conf = readFileSync(API(), 'utf8');
+    const c = await createRenewChange(server as never, live);
+    expect((c.phases as { title: string }[]).map((p) => p.title)).toEqual(['Certificate', 'Activate']); // challenge location already there
+    const d = await apply(c);
+    expect(d.status, d.error ?? '').toBe('applied');
+    expect(readFileSync(state('certbot-args'), 'utf8')).toContain('--cert-name api.lab.test -d api.lab.test --non-interactive --agree-tos --force-renewal');
+    expect(readFileSync(live, 'utf8')).not.toBe(before);
+    expect(readFileSync(API(), 'utf8')).toBe(conf); // the config keeps pointing at the same live path
+    expect((d.steps as { step: string; detail: string }[]).find((x) => x.step.includes('certificate Nginx serves'))?.detail).toBe('api.lab.test: new certificate');
+  });
+
+  it('only Let\'s Encrypt certificates can be renewed', async () => {
+    const old = await withHttps();
+    await expect(createRenewChange(server as never, old.cert)).rejects.toThrow(/Only Let's Encrypt certificates/);
+  });
+
+  it("Let's Encrypt pre-checks: a conflicting port-80 block is refused; port 80 unreachable from here is a warning", async () => {
+    const id = (await site('api.lab.test')).id;
+    reachFail.domains.add('api.lab.test');
+    const c = await createHttpsChange(server as never, { websiteId: id, method: 'letsencrypt', redirect: true });
+    expect(c.warnings.join(' ')).toContain('Could not reach http://api.lab.test from this computer: the connection timed out');
+    reachFail.domains.clear();
+    // A second block for the same name in another file: Nginx would pick one of them for port 80.
+    writeFileSync(join(confDir(), 'sites-available', 'zz-dup.conf'), 'server {\n    listen 80;\n    server_name api.lab.test;\n    return 404;\n}\n');
+    symlinkSync(join(confDir(), 'sites-available', 'zz-dup.conf'), join(confDir(), 'sites-enabled', 'zz-dup.conf'));
+    const w = (await discover()).websites.find((x) => x.name === 'api.lab.test')!;
+    await expect(createHttpsChange(server as never, { websiteId: w.id, method: 'letsencrypt', redirect: true })).rejects.toThrow(/2 server blocks answer api.lab.test on port 80 .*zz-dup.conf/);
   });
 });

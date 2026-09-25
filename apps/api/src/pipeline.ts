@@ -1,3 +1,4 @@
+import { X509Certificate } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { analyze, applyFileChanges, factsDiff, sameDiff, semanticDiff, type ConfigFileInput, type DiffEntry, type FactChange, type FileChange, type NginxModel } from '@vnm/nginx';
 import { decrypt } from './crypto.js';
@@ -41,6 +42,8 @@ interface Ctx {
   appliedPhases?: number;
   /** Websites (ids) the impact analysis says this change affects. */
   impactSites?: string[];
+  /** SHA-256 fingerprint of the certificate certbot just issued (for the served-certificate check). */
+  issuedFingerprint?: string;
 }
 
 async function step(changeId: string, name: string, status: StepStatus, detail = '') {
@@ -161,6 +164,12 @@ export async function runChange(changeId: string): Promise<boolean> {
         await run(c, 'Issue certificate', () => issueCertificate(c, phase.certbot!));
         continue;
       }
+      if (phase.reloadOnly) {
+        const served = await reloadAndVerify(c, phase);
+        results.push(served.warning ? 'applied-with-warnings' : 'applied');
+        c.appliedPhases = results.length;
+        continue;
+      }
       c.files = phase.files ?? [];
       c.backupDir = `${config.backupRoot}/${changeId}${multi ? `-${i + 1}` : ''}`;
       c.rollback = 'none';
@@ -214,8 +223,13 @@ export interface Phase {
   mkdirs?: { path: string; mode: '0700' | '0755' }[];
   /** `certbot` arguments (built and validated by services.ts). */
   certbot?: string[];
-  /** After reload, these names must be served with this certificate (SHA-256 fingerprint), or the phase rolls back. */
+  /**
+   * After reload, these names must be served with this certificate (SHA-256 fingerprint; "issued" =
+   * the one certbot issued earlier in this change), or the phase rolls back.
+   */
   servedCertificate?: { fingerprint: string; domains: string[] };
+  /** No files: reload Nginx and run the served-certificate check (renewals). */
+  reloadOnly?: boolean;
 }
 
 /** Files that are Nginx configuration (certificates and keys are not parsed as config). */
@@ -273,6 +287,28 @@ async function applyFilePhase(c: Ctx, phase: Phase, current: ConfigFileInput[], 
   return { status: health.warnings ? 'applied-with-warnings' : 'applied', error: '' };
 }
 
+/** certbot's failure output → what the user has to fix (certificate spec §4). */
+export function explainCertbot(out: string): string {
+  const domain = /(?:for|from http:\/\/)([a-z0-9.-]+\.[a-z]{2,})/i.exec(out)?.[1] ?? 'the domain';
+  if (/NXDOMAIN|DNS problem|no valid A records|SERVFAIL/i.test(out)) return `Let's Encrypt could not validate ${domain} because its DNS records could not be found or do not point to this server.`;
+  if (/Timeout during connect|timed out|Connection refused|likely firewall/i.test(out)) return `Let's Encrypt could not connect to ${domain} on port 80. Open port 80 (HTTP) in the server's firewall or cloud security group and try again.`;
+  if (/Invalid response|unauthorized|404/i.test(out)) return `Let's Encrypt reached ${domain}, but the challenge file was not served. The domain may point to another server, a CDN/proxy in front of it, or another server block answers it.`;
+  if (/too many (certificates|failed authorizations)|rateLimited|rate limit/i.test(out)) return "Let's Encrypt's rate limit was reached for this domain. Wait before trying again (limits reset within a week; failed attempts within an hour).";
+  if (/CAA/i.test(out)) return `A CAA record in ${domain}'s DNS does not allow Let's Encrypt to issue certificates for it.`;
+  return "certbot could not issue the certificate.";
+}
+
+async function reloadAndVerify(c: Ctx, phase: Phase): Promise<{ warning: boolean }> {
+  if (!c.nginx.masterPid) {
+    await step(c.changeId, c.prefix + 'Reload Nginx', 'skipped', 'Nginx is not running; the certificate will be used when it starts.');
+    return { warning: true };
+  }
+  c.afterModel ??= c.beforeModel;
+  await run(c, 'Reload Nginx', () => reload(c));
+  if (!phase.servedCertificate) return { warning: false };
+  return run(c, 'Check the certificate Nginx serves', () => servedCertificateCheck(c, phase.servedCertificate!));
+}
+
 const normFingerprint = (f: string) => f.replace(/^.*=/, '').replace(/[^0-9a-f]/gi, '').toUpperCase();
 
 /**
@@ -290,9 +326,11 @@ async function servedCertificateCheck(c: Ctx, want: { fingerprint: string; domai
     const address = !l.address || l.address === '*' || l.address === '0.0.0.0' ? '127.0.0.1' : l.address === '::' || l.address === '[::]' ? '::1' : l.address.replace(/^\[|\]$/g, '');
     probes.push({ domain, port: l.port!, address, scheme: 'https' });
   }
-  const expected = normFingerprint(want.fingerprint);
   const lines: string[] = [];
   let warning = false;
+  const fp = want.fingerprint === 'issued' ? c.issuedFingerprint : want.fingerprint;
+  if (!fp) return { value: { warning: true }, detail: 'not checked (the issued certificate could not be read)', warning: true };
+  const expected = normFingerprint(fp);
   for (const p of probes) {
     const addr = p.address.includes(':') ? `[${p.address}]` : p.address;
     const r = await c.remote.script('servedCert', [p.domain, String(p.port), addr], { timeoutMs: 15_000 });
@@ -317,13 +355,19 @@ async function servedCertificateCheck(c: Ctx, want: { fingerprint: string; domai
 async function issueCertificate(c: Ctx, args: string[]) {
   const r = await c.remote.run(['certbot', ...args], { sudo: true, timeoutMs: 240_000 });
   if (r.code !== 0) {
-    const why = (r.stderr + '\n' + r.stdout.toString()).split('\n').filter((l) => /error|detail|problem|fail|unauthorized|timeout|dns/i.test(l)).slice(0, 6).join(' ').trim();
-    throw new StepFailed(`certbot could not issue the certificate: ${why || r.stderr.trim().split('\n').slice(-3).join(' ')}`);
+    const out = r.stderr + '\n' + r.stdout.toString();
+    const why = out.split('\n').filter((l) => /error|detail|problem|fail|unauthorized|timeout|dns/i.test(l)).slice(0, 6).join(' ').trim();
+    throw new StepFailed(`${explainCertbot(out)} (certbot: ${why || r.stderr.trim().split('\n').slice(-3).join(' ')})`);
   }
   const name = args[args.indexOf('--cert-name') + 1]!;
   const live = `${config.letsencryptLive}/${name}`;
-  const t = await c.remote.run(['test', '-f', `${live}/fullchain.pem`], { sudo: true });
+  const t = await c.remote.run(['cat', `${live}/fullchain.pem`], { sudo: true });
   if (t.code !== 0) throw new StepFailed(`certbot finished, but ${live}/fullchain.pem does not exist.`);
+  try {
+    c.issuedFingerprint = new X509Certificate(t.stdout.toString()).fingerprint256;
+  } catch {
+    c.issuedFingerprint = undefined; // unreadable: the served-certificate check reports it as not verified
+  }
   return { detail: `certificate saved in ${live}/ (renewals reload Nginx automatically)` };
 }
 

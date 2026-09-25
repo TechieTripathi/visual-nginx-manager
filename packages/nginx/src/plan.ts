@@ -6,7 +6,7 @@
 import { applyPlanInMemory, ChangeRefused, checkIntent, noChange, planCreateReverseProxy, planRemoveRoute, planSetProxyTarget, planWebsiteFile, type Analysis, type ChangePlan, type ChangeRequest } from './changes.js';
 import { semanticDiff, type DiffEntry } from './diff.js';
 import { factsDiff, within, type FactChange } from './facts.js';
-import { checkHttpsConfig, checkReplaceCertificate, planAcmeLocation, planHttpsConfig, planReplaceCertificate, sameWebsite, websiteScopeKeys } from './https.js';
+import { checkAcmeLocation, checkHttpsConfig, checkReplaceCertificate, planAcmeLocation, planHttpsConfig, planReplaceCertificate, sameWebsite, websiteScopeKeys } from './https.js';
 import { impactOf } from './impact.js';
 import type { NginxModel } from './model.js';
 import { assessRisk, needsConfirmation, type RiskLevel } from './risk.js';
@@ -77,7 +77,7 @@ const registry: Registry = {
     risk: 'low',
     riskReason: 'Adds a location that only serves certificate challenge files.',
     plan: (a, req) => planAcmeLocation(a, req.websiteId) ?? noChange(),
-    check: legacyCheck,
+    check: ({ req, before, after }) => checkAcmeLocation(req.websiteId, before, after),
     allowed: ({ before, req }) => serverKeysOf(before.model, req.websiteId),
   },
   'enable-https-config': {

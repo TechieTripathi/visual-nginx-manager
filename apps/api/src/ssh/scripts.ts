@@ -150,6 +150,8 @@ exit 0`,
   /** Certificate renewal (FR-409). Args: Let's Encrypt certificate names to look up. */
   certRenewal: `echo "timer=$(systemctl is-enabled certbot.timer 2>/dev/null || echo none)"
 echo "snaptimer=$(systemctl is-enabled snap.certbot.renew.timer 2>/dev/null || echo none)"
+echo "next=$(systemctl show -p NextElapseUSecRealtime --value certbot.timer 2>/dev/null)"
+echo "snapnext=$(systemctl show -p NextElapseUSecRealtime --value snap.certbot.renew.timer 2>/dev/null)"
 [ -f /etc/cron.d/certbot ] && echo cron=1
 grep -qs acme.sh /etc/crontab /etc/cron.d/* /var/spool/cron/crontabs/* 2>/dev/null && echo acmesh=1
 for n do

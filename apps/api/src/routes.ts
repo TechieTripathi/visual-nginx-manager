@@ -6,7 +6,7 @@ import { log, registerSecret } from './log.js';
 import { Change, Lock, publicServer, Server, Snapshot, type ServerDoc } from './models.js';
 import { changeEvents, runChange } from './pipeline.js';
 import { allowedLog, certificatesView, downloadLog, DOWNLOAD_BYTES, logSources, MAX_LINES, readLog, statLogs } from './observe.js';
-import { assertModifiable, createChange, createHttpsChange, websiteHttps, createRestore, createServiceChange, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
+import { assertModifiable, createChange, createHttpsChange, createRenewChange, websiteHttps, createRestore, createServiceChange, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
 import type { EnvironmentInfo } from './environment.js';
 import { SCRIPTS } from './ssh/scripts.js';
 import type { Types } from 'mongoose';
@@ -382,6 +382,16 @@ api.post(
     const s = await loadServer(String(req.params.id));
     const { action } = z.object({ action: z.enum(['reload', 'restart', 'start', 'stop']) }).parse(req.body);
     res.status(201).json(publicChange(await createServiceChange(s, action)));
+  }),
+);
+
+/** Certificate spec §10: renew a Let's Encrypt certificate now (creates a change to preview). */
+api.post(
+  '/servers/:id/certificates/renew',
+  h(async (req, res) => {
+    const s = await loadServer(String(req.params.id));
+    const { path } = z.object({ path: z.string().min(1).max(4096) }).parse(req.body);
+    res.status(201).json(publicChange(await createRenewChange(s, path)));
   }),
 );
 

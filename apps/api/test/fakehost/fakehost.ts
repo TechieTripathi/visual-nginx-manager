@@ -1,6 +1,6 @@
 /**
  * TEST-ONLY simulated server. VNM's real shell scripts run in a local shell against a temp directory
- * that looks like /etc/nginx, with fake `nginx`, `ps`, `curl`, `certbot` and `mkdir` on PATH.
+ * that looks like /etc/nginx, with fake `nginx`, `ps`, `ss`, `curl`, `openssl`, `certbot` and `mkdir` on PATH.
  * Tests replace SSH sessions with `vi.mock('../src/ssh/sessions.js', …sessionsMock)`; the app itself
  * has no way to use this.
  */

@@ -140,6 +140,8 @@ export interface CertificateInfo {
   letsEncryptName?: string;
   /** How it renews: "certbot (systemd timer)", "certbot (cron)", "acme.sh", or "not detected". */
   renewal?: string;
+  /** When certbot's timer next runs (it renews certificates within 30 days of expiry). */
+  nextRenewalCheck?: string;
   /** Websites using it, and the names of theirs it does not cover. */
   websites: { id: string; name: string; uncovered: string[] }[];
   error?: string;
@@ -156,8 +158,9 @@ export function expiryOf(validTo: string | undefined, now = new Date()): { daysL
 }
 
 /** Reads a certificate file's PEM. Anything containing a private key is rejected and not kept. */
-export function certificateInfo(path: string, pem: string | null, websites: { id: string; name: string; domains: string[] }[]): CertificateInfo {
-  const le = /^\/etc\/letsencrypt\/live\/([A-Za-z0-9._-]+)\//.exec(path)?.[1];
+export function certificateInfo(path: string, pem: string | null, websites: { id: string; name: string; domains: string[] }[], letsencryptLive = '/etc/letsencrypt/live'): CertificateInfo {
+  const live = letsencryptLive.replace(/\/+$/, '') + '/';
+  const le = path.startsWith(live) ? /^([A-Za-z0-9._-]+)\//.exec(path.slice(live.length))?.[1] : undefined;
   const base: CertificateInfo = { path, state: 'ok', names: [], websites: websites.map((w) => ({ id: w.id, name: w.name, uncovered: [] })), ...(le ? { letsEncryptName: le } : {}) };
   if (pem === null) return { ...base, state: 'missing', error: 'The file does not exist or cannot be read.' };
   if (/PRIVATE KEY-----/.test(pem)) return { ...base, state: 'invalid', error: 'This file contains a private key. VNM does not read or store private keys.' };
@@ -231,7 +234,9 @@ export function certificateSource(
       label: "Let's Encrypt (certbot)",
       external: false,
       autoRenew: auto,
-      renewalNote: auto ? 'certbot renews it automatically before it expires.' : "This certificate is managed by Let's Encrypt but automatic renewal could not be detected.",
+      renewalNote: auto
+        ? 'certbot renews it automatically before it expires.'
+        : "This certificate is managed by Let's Encrypt but automatic renewal could not be detected. Turn on certbot's timer on the server (sudo systemctl enable --now certbot.timer, or snap.certbot.renew.timer for the snap package), or use Renew now before it expires.",
     };
   }
   if (under(opts.sslDir)) return { kind: 'vnm', label: 'Uploaded with VNM', external: false, autoRenew: false, renewalNote: 'Renew it yourself: get a new certificate from your provider and use Replace certificate.' };
