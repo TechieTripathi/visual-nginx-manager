@@ -107,6 +107,15 @@ export interface DnsCheck {
   addresses: string[];
   serverAddresses: string[];
   message: string;
+  nameservers: {
+    zone: string;
+    hosts: { name: string; addresses: string[] }[];
+    provider: string | null;
+    onThisServer: boolean;
+    thisServerAnswers?: boolean;
+    status: 'ok' | 'warning' | 'unknown';
+    message: string;
+  } | null;
 }
 
 export interface TargetInput {
