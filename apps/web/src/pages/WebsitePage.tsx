@@ -176,12 +176,10 @@ export function WebsitePage() {
 
       {editing && (
         <Modal title={`Change proxy target — ${w.name} ${editing.path}`} onClose={() => setEditing(null)} wide>
-          <p className="mb-4 text-sm text-muted-foreground">
-            Current target: <span className="font-mono">{editing.target?.raw}</span>
-          </p>
           <TargetChange
             serverId={id}
             canWrite={snap.canWrite}
+            current={editing.target?.raw}
             initial={{ scheme: editing.target?.scheme === 'https' ? 'https' : 'http', host: editing.target?.host, port: editing.target?.port ?? undefined }}
             toRequest={(target) => ({ kind: 'set-proxy-target', routeId: editing.id, target })}
             onClose={() => setEditing(null)}

@@ -6,6 +6,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Textarea } from '@/components/ui/textarea';
 import { api, type ChangeInfo } from '../api';
 import { ChangeFlow } from './ChangeFlow';
+import { TargetSummary } from './WorkTarget';
 import { ErrorText, Field, Notice } from './app';
 
 /** FR-902/903: choose Let's Encrypt or your own certificate, then preview the change. */
@@ -42,6 +43,7 @@ export function HttpsForm({ serverId, websiteId, domains, canWrite, onClose }: {
 
   return (
     <form onSubmit={preview} className="space-y-4">
+      <TargetSummary />
       <p className="text-sm text-muted-foreground">Names on the certificate: {domains.join(', ')}</p>
       <RadioGroup value={method} onValueChange={(v) => setMethod(v as 'letsencrypt' | 'custom')} className="gap-2 text-sm" aria-label="Certificate source">
         <label className="flex items-start gap-2.5 rounded-md border p-3 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-sidebar-accent">
