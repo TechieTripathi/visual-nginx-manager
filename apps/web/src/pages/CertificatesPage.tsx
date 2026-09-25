@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import type { CertificateView } from '../api';
 import { CertificateBadge } from '../components/CertificateBadge';
-import { HttpsForm } from '../components/HttpsForm';
+import { ManageCertificate } from '../components/ManageCertificate';
 import { WorkTargetProvider } from '../components/WorkTarget';
 import { EmptyState, Modal, Notice, PageHeader, Panel } from '../components/app';
 import { NotDiscovered } from './NotDiscovered';
@@ -17,7 +17,7 @@ const date = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(undefined
 /** FR-408/409, US-704: every certificate the configuration uses, most urgent first. Metadata only, never keys. */
 export function CertificatesPage() {
   const { id, server, snap, discover, discovering } = useServer();
-  const [replace, setReplace] = useState<{ websiteId: string; current: string } | null>(null);
+  const [replace, setReplace] = useState<{ websiteId: string } | null>(null);
   if (!snap) return <NotDiscovered title="Certificates" />;
   const replacing = replace && snap.model?.websites.find((w) => w.id === replace.websiteId);
   const certs = [...snap.certificates].sort((a, b) => rank(a) - rank(b));
@@ -58,6 +58,11 @@ export function CertificatesPage() {
           actions={<CertificateBadge cert={c} />}
         >
           {c.error && <p className="mb-3 text-sm text-red-800">{c.error}</p>}
+          {c.source?.external && (
+            <Notice tone="warning" title="External management detected" className="mb-3">
+              This certificate appears to be managed by {c.source.label}. VNM can inspect it and show its expiry, names and issuer, but will not renew it or change its files.
+            </Notice>
+          )}
           <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[10rem_1fr]">
             <dt className="text-muted-foreground">Names</dt>
             <dd>{c.names.length ? c.names.join(', ') : '—'}</dd>
@@ -70,8 +75,13 @@ export function CertificatesPage() {
             <dd>
               {date(c.validFrom)} → <strong>{date(c.validTo)}</strong>
             </dd>
+            <dt className="text-muted-foreground">Source</dt>
+            <dd>{c.source?.label ?? '—'}</dd>
             <dt className="text-muted-foreground">Renewal</dt>
-            <dd>{c.renewal ?? '—'}</dd>
+            <dd>
+              {c.source?.autoRenew ? <Badge variant="success">Automatic</Badge> : null} {c.source?.renewalNote ?? c.renewal ?? '—'}
+              {c.renewal && c.source?.kind === 'letsencrypt' && <span className="block text-xs text-muted-foreground">{c.renewal}</span>}
+            </dd>
             <dt className="text-muted-foreground">Used by</dt>
             <dd className="space-y-0.5">
               {c.websites.map((w) => (
@@ -81,8 +91,8 @@ export function CertificatesPage() {
                   </Link>
                   {w.uncovered.length > 0 && <span className="text-xs text-red-800">not covered: {w.uncovered.join(', ')}</span>}
                   {snap.model?.websites.some((x) => x.id === w.id && x.enabled && x.https) && (
-                    <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={!snap.canWrite} onClick={() => setReplace({ websiteId: w.id, current: c.path })}>
-                      Replace…
+                    <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={!snap.canWrite} onClick={() => setReplace({ websiteId: w.id })}>
+                      Manage…
                     </Button>
                   )}
                 </div>
@@ -102,17 +112,8 @@ export function CertificatesPage() {
       <p className="text-xs text-muted-foreground">Days left are counted from now; certificate files are re-read on each Refresh.</p>
       {replacing && replace && (
         <WorkTargetProvider value={{ server: { id, name: server.name, host: server.host }, website: { name: replacing.name } }}>
-          <Modal title={`Replace certificate — ${replacing.name}`} onClose={() => setReplace(null)} wide>
-            <HttpsForm
-              serverId={id}
-              websiteId={replacing.id}
-              domains={replacing.domains.filter((d) => d !== '_')}
-              canWrite={snap.canWrite}
-              onClose={() => setReplace(null)}
-              replacing={replacing.https}
-              certificates={snap.certificates}
-              current={replace.current}
-            />
+          <Modal title={`Manage certificate — ${replacing.name}`} onClose={() => setReplace(null)} wide>
+            <ManageCertificate serverId={id} websiteId={replacing.id} snapshotId={snap.id} canWrite={snap.canWrite} certificates={snap.certificates} onClose={() => setReplace(null)} />
           </Modal>
         </WorkTargetProvider>
       )}

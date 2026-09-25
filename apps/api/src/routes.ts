@@ -6,7 +6,7 @@ import { log, registerSecret } from './log.js';
 import { Change, Lock, publicServer, Server, Snapshot, type ServerDoc } from './models.js';
 import { changeEvents, runChange } from './pipeline.js';
 import { allowedLog, certificatesView, downloadLog, DOWNLOAD_BYTES, logSources, MAX_LINES, readLog, statLogs } from './observe.js';
-import { assertModifiable, createChange, createHttpsChange, createRestore, createServiceChange, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
+import { assertModifiable, createChange, createHttpsChange, websiteHttps, createRestore, createServiceChange, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
 import type { EnvironmentInfo } from './environment.js';
 import { SCRIPTS } from './ssh/scripts.js';
 import type { Types } from 'mongoose';
@@ -385,6 +385,14 @@ api.post(
   }),
 );
 
+/** HTTPS analysis of one website: blocks, current certificates (source, expiry, sharing), and the options that would work. */
+api.get(
+  '/servers/:id/websites/:wid/https',
+  h(async (req, res) => {
+    res.json(await websiteHttps(await loadServer(String(req.params.id)), String(req.params.wid)));
+  }),
+);
+
 /**
  * FR-902/903/907: enable HTTPS (Let's Encrypt or the operator's own certificate), or replace the
  * certificate of a site that already has it (PEM, .pfx/.p12, or a certificate already on the server).
@@ -407,6 +415,7 @@ api.post(
         pfxPassword: z.string().max(1_000).optional(),
         certificatePath: z.string().max(4096).optional(),
         redirect: z.boolean().default(true),
+        acknowledgeExternal: z.boolean().optional(),
       })
       .parse(req.body);
     const c = await createHttpsChange(s, { ...body, ...(body.email ? { email: body.email } : { email: undefined }) });

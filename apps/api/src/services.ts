@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, factsDiff, impactOf, isValidDomain, planChange, semanticDiff, type Analysis, type ChangePlan, type ChangeRequest } from '@vnm/nginx';
+import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, factsDiff, httpsAnalysis, impactOf, isValidDomain, planChange, semanticDiff, type Analysis, type ChangePlan, type ChangeRequest } from '@vnm/nginx';
 import { checkCustomCertificate, covers, expiryOf, type CertificateInfo } from './certs.js';
 import { config } from './config.js';
 import { encrypt } from './crypto.js';
@@ -7,6 +7,7 @@ import { createTwoFilesPatch } from 'diff';
 import type { Types } from 'mongoose';
 import { analysisFromSnapshot, discover, sha256, type NginxInfo, type SnapshotFile } from './discovery.js';
 import { checkDomain } from './dns.js';
+import { certificatesView } from './observe.js';
 import { pfxToPem } from './pfx.js';
 import type { EnvironmentInfo } from './environment.js';
 import { Change, Snapshot, type ServerDoc } from './models.js';
@@ -164,6 +165,66 @@ export interface HttpsInput {
   certificatePath?: string;
   /** Enabling only; replacing a certificate keeps the site's ports and redirects as they are. */
   redirect: boolean;
+  /** The user confirmed replacing a certificate another tool manages (spec §14). */
+  acknowledgeExternal?: boolean;
+}
+
+type Option = { ok: true } | { ok: false; reason: string };
+const attempt = (fn: () => unknown): Option => {
+  try {
+    fn();
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof ChangeRefused) return { ok: false, reason: e.message.replace(/^Safety check failed: /, '') };
+    throw e;
+  }
+};
+
+/**
+ * HTTPS analysis of a website (certificate spec §12): its blocks, current certificates with source
+ * and expiry, who else shares them, and which ways of adding/replacing a certificate would work.
+ * Nothing is planned or stored; the planners are only dry-run with placeholder paths.
+ */
+export async function websiteHttps(server: ServerDoc, websiteId: string) {
+  const snap = await latestSnapshot(server._id);
+  if (!snap?.model) throw new NotReady('Run discovery first.');
+  const analysis = analysisFromSnapshot(snap as never);
+  const h = httpsAnalysis(analysis, websiteId);
+  const w = analysis.model.websites.find((x) => x.id === websiteId)!;
+  const certs = certificatesView(snap);
+  const current = h.certificates.map((p) => certs.find((c) => c.path === p) ?? { path: p, state: 'unknown' as const, names: [], websites: [], expiry: null, source: null });
+  const sharedWith = [...new Set(current.flatMap((c) => c.websites.filter((x) => x.id !== websiteId).map((x) => x.name)))];
+  const mode = w.https ? ('replace' as const) : ('enable' as const);
+  const env = snap.environment as { canModify?: boolean; reason?: string } | undefined;
+  const placeholder = { certificate: `${config.sslDir}/check/fullchain.pem`, key: `${config.sslDir}/check/privkey.pem` };
+  const own: Option =
+    env && env.canModify === false
+      ? { ok: false, reason: env.reason ?? 'VNM is read-only on this server.' }
+      : mode === 'replace'
+        ? attempt(() => planChange(analysis, { kind: 'replace-certificate', websiteId, ...placeholder }))
+        : attempt(() => planChange(analysis, { kind: 'enable-https-config', websiteId, ...placeholder, redirect: true, acme: false }));
+  const letsencrypt: Option = !own.ok
+    ? own
+    : mode === 'replace'
+      ? { ok: false, reason: "Switching a site that already has HTTPS to Let's Encrypt is not supported yet." }
+      : w.domains.some((d) => d.includes('*'))
+        ? { ok: false, reason: 'Wildcard names need a DNS challenge, which VNM does not support.' }
+        : attempt(() => planChange(analysis, { kind: 'add-acme-location', websiteId }));
+  const tlsBlocks = h.blocks.filter((b) => b.tls).length;
+  const httpBlocks = h.blocks.filter((b) => !b.tls && !b.redirectOnly).length;
+  const external = current.find((c) => c.source?.external);
+  return {
+    ...h,
+    domains: w.domains.filter((d) => d !== '_'),
+    mode,
+    https: w.https,
+    httpToHttps: w.httpToHttps,
+    current,
+    sharedWith,
+    affected: { serverBlocks: mode === 'replace' ? tlsBlocks : httpBlocks, certificates: current.length },
+    options: { letsencrypt, upload: own, existing: own },
+    external: external?.source ? { label: external.source.label, note: external.source.renewalNote } : null,
+  };
 }
 
 /**
@@ -199,6 +260,13 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
 
   // A site that already has HTTPS gets its certificate replaced; ports and redirects stay as they are.
   const replacing = w.https;
+  if (replacing && !input.acknowledgeExternal) {
+    const inUse = new Set(httpsAnalysis(analysis, w.id).certificates);
+    const ext = certificatesView(snap).find((c) => inUse.has(c.path) && c.source.external);
+    if (ext) {
+      throw new ChangeRefused(`The current certificate is managed by ${ext.source.label}. ${ext.source.renewalNote} Confirm that this site should stop using it, then try again.`);
+    }
+  }
   const title = replacing ? 'Replace certificate' : 'Enable HTTPS';
   const redirectNote = !replacing && input.redirect ? ', redirect HTTP → HTTPS' : '';
   const planFor = (certificate: string, key: string): ChangePlan =>

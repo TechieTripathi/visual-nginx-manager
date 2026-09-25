@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { analyze, applyEdits, applyPlanInMemory, ChangeRefused, planChange } from '../src/index.js';
+import { analyze, applyEdits, applyPlanInMemory, ChangeRefused, httpsAnalysis, planChange } from '../src/index.js';
 import { labAnalysis, labFiles } from './helpers.js';
 
 const API = '/etc/nginx/sites-available/api.lab.test.conf';
@@ -297,5 +297,28 @@ describe('HTTPS for sites with several blocks or other ports', () => {
       const plain = conf('server {\n    listen 80;\n    server_name shop.example.com;\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n');
       expect(() => planChange(plain, { kind: 'replace-certificate', websiteId: site(plain), ...CERT })).toThrow(/does not use HTTPS yet/);
     });
+  });
+});
+
+describe('HTTPS analysis', () => {
+  it('reports blocks, redirect, certbot markers and where the certificate is set', () => {
+    const a = analyze({
+      mainPath: '/etc/nginx/nginx.conf',
+      files: [
+        { path: '/etc/nginx/nginx.conf', text: 'events {}\nhttp {\n    include /etc/nginx/conf.d/*.conf;\n}\n' },
+        {
+          path: '/etc/nginx/conf.d/site.conf',
+          text:
+            'server {\n    listen 443 ssl;\n    server_name shop.example.com;\n    ssl_certificate /etc/letsencrypt/live/shop.example.com/fullchain.pem; # managed by Certbot\n    ssl_certificate_key /etc/letsencrypt/live/shop.example.com/privkey.pem; # managed by Certbot\n    location / { proxy_pass http://127.0.0.1:3000; }\n}\n' +
+            'server {\n    listen 80;\n    server_name shop.example.com;\n    return 301 https://$host$request_uri;\n}\n',
+        },
+      ],
+    });
+    const w = a.model.websites.find((x) => x.name === 'shop.example.com')!;
+    const h = httpsAnalysis(a, w.id);
+    expect(h.detected).toEqual(['1 HTTPS server block', 'HTTP → HTTPS redirect', 'Existing certificate', "Let's Encrypt configuration (certbot)"]);
+    expect(h.certificates).toEqual(['/etc/letsencrypt/live/shop.example.com/fullchain.pem']);
+    expect(h.blocks.find((b) => b.tls)).toMatchObject({ certificateFrom: 'block', certbot: true, listen: ['443 ssl'] });
+    expect(h.blocks.find((b) => !b.tls)).toMatchObject({ redirectOnly: true, redirectsToHttps: true });
   });
 });

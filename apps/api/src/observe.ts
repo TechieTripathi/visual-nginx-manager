@@ -3,7 +3,8 @@
  * the ones the configuration writes to (from the latest discovery), never arbitrary files.
  */
 import { lineParser, type LogSource, type ParsedLine } from '@vnm/nginx';
-import { expiryOf, type CertificateInfo } from './certs.js';
+import { certificateSource, expiryOf, type CertificateInfo } from './certs.js';
+import { config } from './config.js';
 import type { Remote } from './ssh/remote.js';
 
 export const MAX_LINES = 5000;
@@ -13,11 +14,17 @@ export interface SnapshotLike {
   certificates?: unknown;
   logs?: unknown;
   logFormats?: unknown;
+  environment?: unknown;
 }
 
-/** Certificates with days remaining and alert level, computed now (not at discovery time). */
+/** Certificates with days remaining, alert level and source, computed now (not at discovery time). */
 export function certificatesView(snap: SnapshotLike, now = new Date()) {
-  return ((snap.certificates ?? []) as CertificateInfo[]).map((c) => ({ ...c, expiry: expiryOf(c.validTo, now) }));
+  const environment = (snap.environment ?? null) as { canModify: boolean; name?: string; manager?: string } | null;
+  return ((snap.certificates ?? []) as CertificateInfo[]).map((c) => ({
+    ...c,
+    expiry: expiryOf(c.validTo, now),
+    source: certificateSource(c, { sslDir: config.sslDir, letsencryptLive: config.letsencryptLive, environment }),
+  }));
 }
 
 export function logSources(snap: SnapshotLike): LogSource[] {
