@@ -62,7 +62,7 @@ async function openSession(server: ServerDoc): Promise<Session> {
   }
 
   await Server.updateOne({ _id: server._id }, { privilege, lastConnectedAt: new Date() });
-  return { conn, remote: new Remote(conn.exec, privilege, sudoPassword), privilege, privilegeDetail: detail };
+  return { conn, remote: new Remote(conn.exec, privilege, sudoPassword, undefined, conn.stream), privilege, privilegeDetail: detail };
 }
 
 /** Verifies and stores a sudo password for this API process's lifetime. */

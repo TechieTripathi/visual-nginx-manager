@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { analyze, dirname, join, type Analysis, type ConfigFileInput } from '@vnm/nginx';
+import { analyze, dirname, join, logFormats, logSources, type Analysis, type ConfigFileInput, type LogSource } from '@vnm/nginx';
+import { certificateInfo, type CertificateInfo } from './certs.js';
+import { classifyEnvironment, parseMarkers, type EnvironmentInfo } from './environment.js';
 import type { Remote } from './ssh/remote.js';
 
 export interface RemoteFile {
@@ -33,6 +35,8 @@ export interface NginxInfo {
   serviceManager?: 'systemd' | 'direct';
   errorLog?: string;
   testOutput?: string;
+  /** --prefix from nginx -V (base for relative log paths). */
+  prefix?: string;
 }
 
 export interface Listener {
@@ -48,6 +52,45 @@ export interface DiscoveryResult {
   files: SnapshotFile[];
   analysis?: Analysis;
   problems: string[];
+  environment: EnvironmentInfo;
+  certificates: CertificateInfo[];
+  logs: LogSource[];
+  logFormats: Record<string, string>;
+}
+
+/** Reads each `ssl_certificate` file (never key files) and turns it into metadata (FR-408/409). */
+async function collectCertificates(remote: Remote, analysis: Analysis, sudo: boolean, confDir: string): Promise<CertificateInfo[]> {
+  const byPath = new Map<string, { id: string; name: string; domains: string[] }[]>();
+  for (const w of analysis.model.websites.filter((x) => x.enabled)) {
+    for (const s of analysis.model.servers.filter((x) => w.serverIds.includes(x.id) && x.ssl.certificate)) {
+      const p = s.ssl.certificate!.startsWith('/') ? s.ssl.certificate! : join(confDir, s.ssl.certificate!);
+      if (p.includes('$')) continue; // variable paths (e.g. $ssl_server_name) can't be read ahead of time
+      const list = byPath.get(p) ?? [];
+      if (!list.some((x) => x.id === w.id)) list.push({ id: w.id, name: w.name, domains: w.domains });
+      byPath.set(p, list);
+    }
+  }
+  if (!byPath.size) return [];
+  const read = await readRemoteFiles(remote, [...byPath.keys()], sudo);
+  const infos = read.map((f) => certificateInfo(f.path, f.bytes ? f.bytes.toString('utf8') : null, byPath.get(f.path) ?? []));
+  const names = [...new Set(infos.map((i) => i.letsEncryptName).filter((n): n is string => !!n))];
+  const markers = parseMarkers((await remote.script('certRenewal', names, { sudo })).stdout.toString());
+  const timer = markers.some((m) => (m.key === 'timer' || m.key === 'snaptimer') && m.value === 'enabled');
+  const cron = markers.some((m) => m.key === 'cron');
+  const acme = markers.some((m) => m.key === 'acmesh');
+  const configured = new Set(markers.filter((m) => m.key === 'renewal').map((m) => m.value));
+  for (const i of infos) {
+    if (i.letsEncryptName) {
+      i.renewal = !configured.has(i.letsEncryptName)
+        ? 'not configured (no certbot renewal file)'
+        : timer
+          ? 'certbot (systemd timer)'
+          : cron
+            ? 'certbot (cron)'
+            : 'certbot renewal file exists, but no timer or cron was found';
+    } else i.renewal = acme ? 'acme.sh (cron) — may apply' : 'not detected (renew it yourself)';
+  }
+  return infos;
 }
 
 export const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
@@ -130,13 +173,17 @@ export async function discover(remote: Remote): Promise<DiscoveryResult> {
   const listeners = parseListeners(listenersRes.stdout.toString());
 
   const bin = await remote.script('findNginx');
-  if (bin.code !== 0) return { system, nginx: { installed: false, running: false }, listeners, files: [], problems: ['Nginx is not installed.'] };
+  if (bin.code !== 0) {
+    const env = classifyEnvironment({ markers: parseMarkers((await remote.script('environment', [''], { sudo })).stdout.toString()), listeners, nginxInstalled: false });
+    return { system, nginx: { installed: false, running: false }, listeners, files: [], problems: ['Nginx is not installed on the host.'], environment: env, certificates: [], logs: [], logFormats: {} };
+  }
   const binary = bin.stdout.toString().trim().split('\n')[0]!;
 
   const v = await remote.run([binary, '-V']);
   const vOut = v.stderr + v.stdout.toString();
   const version = /nginx version: \S+?\/([\d.]+)/.exec(vOut)?.[1];
   const confPath = /--conf-path=(\S+)/.exec(vOut)?.[1] ?? '/etc/nginx/nginx.conf';
+  const prefix = /--prefix=(\S+)/.exec(vOut)?.[1] ?? '/usr/share/nginx';
   const proc = await processInfo(remote);
   const serviceManager = (await remote.script('serviceManager')).stdout.toString().trim() === 'systemd' ? 'systemd' : 'direct';
 
@@ -226,7 +273,16 @@ export async function discover(remote: Remote): Promise<DiscoveryResult> {
     }
   }
 
-  return { system, nginx, listeners, files, analysis, problems };
+  nginx.prefix = prefix;
+  const environment = classifyEnvironment({
+    markers: parseMarkers((await remote.script('environment', [String(nginx.masterPid ?? '')], { sudo })).stdout.toString()),
+    analysis,
+    listeners,
+    nginxInstalled: true,
+  });
+  const certificates = await collectCertificates(remote, analysis, sudo, dirname(confPath));
+  const logs = logSources(analysis, prefix);
+  return { system, nginx, listeners, files, analysis, problems, environment, certificates, logs, logFormats: logFormats(analysis) };
 }
 
 /** Rebuilds the parser analysis from a stored snapshot's files. */

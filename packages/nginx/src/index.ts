@@ -18,3 +18,4 @@ export * from './risk.js';
 export * from './edits.js';
 export * from './generate.js';
 export * from './hash.js';
+export * from './logs.js';

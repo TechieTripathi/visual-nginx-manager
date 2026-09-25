@@ -6,6 +6,7 @@ import { createTwoFilesPatch } from 'diff';
 import type { Types } from 'mongoose';
 import { analysisFromSnapshot, discover, sha256, type NginxInfo, type SnapshotFile } from './discovery.js';
 import { checkDomain } from './dns.js';
+import type { EnvironmentInfo } from './environment.js';
 import { Change, Snapshot, type ServerDoc } from './models.js';
 import { simulate, type Phase, type PlannedFile } from './pipeline.js';
 import { getSession } from './ssh/sessions.js';
@@ -24,7 +25,20 @@ export async function runDiscovery(server: ServerDoc) {
     files: result.files,
     model: result.analysis?.model ?? null,
     problems: result.problems,
+    environment: result.environment,
+    certificates: result.certificates,
+    logs: result.logs,
+    logFormats: result.logFormats,
   });
+}
+
+/**
+ * FR-404: VNM never changes configuration that another system owns (hosting panel, Docker, a
+ * "do not edit" generator). Enforced here, for every kind of change, not just in the UI.
+ */
+export function assertModifiable(snap: { environment?: unknown } | null | undefined): void {
+  const env = snap?.environment as EnvironmentInfo | undefined;
+  if (env && !env.canModify) throw new ChangeRefused(`VNM is read-only on this server: ${env.reason}`);
 }
 
 export const latestSnapshot = (serverId: Types.ObjectId) => Snapshot.findOne({ serverId }).sort({ finishedAt: -1 });
@@ -56,6 +70,7 @@ export class NotReady extends Error {}
 export async function createChange(server: ServerDoc, request: ChangeRequest) {
   const snap = await latestSnapshot(server._id);
   if (!snap?.model) throw new NotReady('Run discovery first.');
+  assertModifiable(snap);
   const analysis = analysisFromSnapshot(snap as never);
   const plan = planChange(analysis, request);
   const files: PlannedFile[] = plan.changes;
@@ -107,6 +122,7 @@ const SERVICE_TEXT: Record<ServiceAction, { summary: string; warning: string }> 
 export async function createServiceChange(server: ServerDoc, action: ServiceAction) {
   const snap = await latestSnapshot(server._id);
   if (!snap?.nginx) throw new NotReady('Run discovery first.');
+  assertModifiable(snap);
   if (!(snap.nginx as NginxInfo).installed) throw new ChangeRefused('Nginx is not installed on this server.');
   const t = SERVICE_TEXT[action];
   return Change.create({
@@ -147,6 +163,7 @@ const EMAIL = /^[^\s@]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,}$/i;
 export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
   const snap = await latestSnapshot(server._id);
   if (!snap?.model) throw new NotReady('Run discovery first.');
+  assertModifiable(snap);
   const analysis = analysisFromSnapshot(snap as never);
   const w = analysis.model.websites.find((x) => x.id === input.websiteId);
   if (!w) throw new ChangeRefused('Website not found. Refresh and try again.');
@@ -233,6 +250,7 @@ export async function createRestore(server: ServerDoc, originalId: string) {
   if (!['applied', 'applied-with-warnings', 'partially-applied'].includes(original.status)) throw new ChangeRefused('Only applied changes can be restored.');
   const snap = await latestSnapshot(server._id);
   if (!snap?.model) throw new NotReady('Run discovery first.');
+  assertModifiable(snap);
 
   if ((original.request as { kind?: string })?.kind === 'service') throw new ChangeRefused('Nginx start/stop actions are not restored; use the Nginx controls instead.');
   const extra = (f: PlannedFile) => ({ ...(f.symlink ? { symlink: f.symlink } : {}), ...(f.linkOnly ? { linkOnly: true } : {}) });

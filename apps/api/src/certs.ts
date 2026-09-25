@@ -96,3 +96,64 @@ export function checkCustomCertificate(chainPem: string, keyPem: string, domains
     key: keyMatch[0] + '\n',
   };
 }
+
+/** Metadata of a certificate file referenced by `ssl_certificate` (never contains key material). */
+export interface CertificateInfo {
+  path: string;
+  state: 'ok' | 'missing' | 'unreadable' | 'invalid';
+  subject?: string;
+  names: string[];
+  issuer?: string;
+  validFrom?: string;
+  validTo?: string;
+  fingerprint?: string;
+  selfSigned?: boolean;
+  chainLength?: number;
+  /** Let's Encrypt certificate name when the file is under /etc/letsencrypt/live/<name>/. */
+  letsEncryptName?: string;
+  /** How it renews: "certbot (systemd timer)", "certbot (cron)", "acme.sh", or "not detected". */
+  renewal?: string;
+  /** Websites using it, and the names of theirs it does not cover. */
+  websites: { id: string; name: string; uncovered: string[] }[];
+  error?: string;
+}
+
+export type ExpiryLevel = 'valid' | 'expiring' | 'soon' | 'critical' | 'expired';
+
+/** Days left and alert level (US-704: ≤30, ≤14, ≤3 days), relative to `now`. */
+export function expiryOf(validTo: string | undefined, now = new Date()): { daysLeft: number; level: ExpiryLevel } | null {
+  if (!validTo) return null;
+  const daysLeft = Math.floor((new Date(validTo).getTime() - now.getTime()) / 86_400_000);
+  const level: ExpiryLevel = daysLeft < 0 ? 'expired' : daysLeft <= 3 ? 'critical' : daysLeft <= 14 ? 'soon' : daysLeft <= 30 ? 'expiring' : 'valid';
+  return { daysLeft, level };
+}
+
+/** Reads a certificate file's PEM. Anything containing a private key is rejected and not kept. */
+export function certificateInfo(path: string, pem: string | null, websites: { id: string; name: string; domains: string[] }[]): CertificateInfo {
+  const le = /^\/etc\/letsencrypt\/live\/([A-Za-z0-9._-]+)\//.exec(path)?.[1];
+  const base: CertificateInfo = { path, state: 'ok', names: [], websites: websites.map((w) => ({ id: w.id, name: w.name, uncovered: [] })), ...(le ? { letsEncryptName: le } : {}) };
+  if (pem === null) return { ...base, state: 'missing', error: 'The file does not exist or cannot be read.' };
+  if (/PRIVATE KEY-----/.test(pem)) return { ...base, state: 'invalid', error: 'This file contains a private key. VNM does not read or store private keys.' };
+  const blocks = pem.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+  if (!blocks.length) return { ...base, state: 'invalid', error: 'No PEM certificate found in the file.' };
+  try {
+    const leaf = new X509Certificate(blocks[0]!);
+    const sans = (leaf.subjectAltName ?? '').split(',').map((x) => x.trim()).filter((x) => x.startsWith('DNS:')).map((x) => x.slice(4));
+    const cn = /CN=([^\n,]+)/.exec(leaf.subject)?.[1];
+    const names = sans.length ? sans : cn ? [cn] : [];
+    return {
+      ...base,
+      ...(cn ? { subject: cn } : {}),
+      names,
+      issuer: /O=([^\n,]+)/.exec(leaf.issuer)?.[1] ?? /CN=([^\n,]+)/.exec(leaf.issuer)?.[1] ?? leaf.issuer,
+      validFrom: new Date(leaf.validFrom).toISOString(),
+      validTo: new Date(leaf.validTo).toISOString(),
+      fingerprint: leaf.fingerprint256,
+      selfSigned: leaf.issuer === leaf.subject,
+      chainLength: blocks.length,
+      websites: websites.map((w) => ({ id: w.id, name: w.name, uncovered: w.domains.filter((d) => d !== '_' && !names.some((n) => covers(n, d))) })),
+    };
+  } catch (e) {
+    return { ...base, state: 'invalid', error: `The certificate could not be read: ${(e as Error).message}` };
+  }
+}
