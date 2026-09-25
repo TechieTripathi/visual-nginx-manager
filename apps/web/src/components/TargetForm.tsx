@@ -26,11 +26,21 @@ function DomainDns({ serverId, domain }: { serverId: string; domain: string }) {
   if (q.error) return <p className="mt-1 text-xs text-red-700">DNS check failed: {(q.error as Error).message}</p>;
   if (!q.data) return null;
   const ok = q.data.status === 'points-here' && !q.data.message.includes('but also');
+  const ns = q.data.nameservers;
+  const nsOk = ns?.status === 'ok';
   return (
-    <p role="status" className={`mt-1 text-xs ${ok ? 'text-emerald-700' : 'text-amber-800'}`}>
-      <span aria-hidden>{ok ? '✓ ' : '⚠ '}</span>
-      {q.data.message}
-    </p>
+    <div role="status" className="mt-1 space-y-0.5 text-xs">
+      <p className={ok ? 'text-emerald-700' : 'text-amber-800'}>
+        <span className="font-semibold">{ok ? '✓' : '⚠'} Points to: </span>
+        {q.data.message}
+      </p>
+      {ns && (
+        <p className={nsOk ? 'text-slate-600' : 'text-amber-800'}>
+          <span className="font-semibold">{nsOk ? (ns.onThisServer ? '✓' : 'ℹ') : '⚠'} Nameservers: </span>
+          {ns.message}
+        </p>
+      )}
+    </div>
   );
 }
 

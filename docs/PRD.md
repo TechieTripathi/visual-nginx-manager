@@ -6,7 +6,7 @@
 |---|---|
 | Product | Visual Nginx Manager (working name; slug `vnm`) |
 | Document status | Baseline for development |
-| Version | 1.1 |
+| Version | 1.2 |
 | Date | 25 Sep 2026 |
 | Owner | Vishnu Tripathi (Product Owner) |
 | Delivery method | Agile / Scrum, 1-week sprints (Section 16) |
@@ -26,6 +26,7 @@
 |---|---|---|
 | 1.0 | 25 Sep 2026 | Baseline |
 | 1.1 | 25 Sep 2026 | Review fixes. **Spec:** parse from on-disk bytes, not `nginx -T` (FR-402). Detect config that was never reloaded (FR-410). Rules for includes inside blocks and for inheritance (10.6.2). Looser Website grouping (FR-801). ACME challenge location, renewal deploy hook and compound changes (FR-903, FR-906). Pipeline redrawn with a health baseline, a second drift check and a G4 failure branch (10.11). Health-check rules relaxed to avoid false rollbacks (FR-1108). Helper split into read and write sets, with new read subcommands, fixed `write-config` scope and a sudo/root execution path (11.3). Master key file is the default (11.5). **Plan:** US-303 and US-106 split; US-704 moved to Read; new stories TS-07, US-108, US-109, US-312, US-313, US-406, US-407, US-511, US-705; every sprint ≤ 20 points; buffer sprint before R3; roadmap moved to R4 after S16; risks R-9 to R-12 added. |
+| 1.2 | 25 Sep 2026 | New **FR-804 Domain DNS check**: when adding a website, show whether the domain's A/AAAA records point to this server, and which nameservers (and provider) manage its DNS, including self-hosted DNS on the VPS. Read-only; clarifies the "DNS management" non-goal (7.2). FR-902 now reuses FR-804. Added to Lean MVP scope (0.2). |
 
 ---
 
@@ -53,6 +54,7 @@ Before the full plan in Section 16, we build a small **working MVP** that proves
 - Discovery of Nginx status, version, config files (exact bytes), websites, routes, proxy targets, static roots, redirects, SSL paths and disabled sites.
 - Website list and detail; raw file view.
 - Safe edits: **change a proxy target**, **create a reverse-proxy website**. Both go through: drift check → preview diff → lock → backup → atomic write → verify on-disk result → `nginx -t` → reload → verify → health check → rollback on any failure.
+- **Domain DNS check (FR-804)** when creating a website: does the domain point to this VPS, and which nameservers manage it.
 - Audit history with restore.
 
 **Out (later, per Sections 10–16):** helper script, Let's Encrypt, logs viewer, topology graph, app detection, file-walk mode, operator accounts (VNM binds to 127.0.0.1 only), Advanced Mode editing.
@@ -224,7 +226,7 @@ These decisions are fixed for the MVP. Changing any of them requires updating th
 - PM2 / systemd service management
 - Database management
 - Firewall management
-- DNS management
+- DNS management (creating or editing DNS records). *Reading* DNS to explain where a domain points is in scope (FR-804).
 - Server optimisation or automatic remediation
 - Stopping Nginx from the UI
 - Wildcard certificates / DNS-01 challenges
@@ -551,6 +553,21 @@ HTTP → HTTPS      ☑ Redirect
 | Enable / disable website (sites-enabled layouts) | SHOULD |
 | Headers, caching | Post-MVP |
 
+**FR-804 Domain DNS check.** When the user types a domain for a new website, the system MUST check its DNS and show the result live in the form and again as a warning in the preview (FR-1104). The check warns but never blocks, because Nginx is often configured before DNS propagates.
+
+It reports two things:
+
+| Check | How | Result shown |
+|---|---|---|
+| **Points to this server** | A and AAAA lookup, compared with the server's addresses: the SSH host (resolved if it is a name) plus the server's own IPs (`hostname -I`, from discovery; loopback excluded) | ✓ `domain → IP (this server)` · ⚠ points to other IPs (with the record to change) · ⚠ mixed: some records point here, some elsewhere · ⚠ no record yet (with the A record to add) · lookup error |
+| **Nameservers** | NS lookup, walking up to the parent zone when the name has none of its own (e.g. `email.example.com` → `example.com`); each nameserver resolved to its IPs | Zone, nameserver names and, where recognised, the provider (GoDaddy, Cloudflare, AWS Route 53, …), with a note that records are changed there |
+| **Self-hosted DNS** | If a nameserver resolves to this server, send a DNS query for the domain to the server's IP on port 53 | ✓ nameservers are on this VPS and it answers · ⚠ nameservers point here but nothing answers on port 53 |
+
+Rules:
+- Lookups go to DNS servers directly, never through the VNM host's `/etc/hosts`, so a local override cannot produce a false ✓.
+- The result names where to fix a problem ("change its A record at GoDaddy to 203.0.113.10"), but VNM MUST NOT create or edit DNS records (7.2).
+- Lookups run from the VNM host, so split-horizon DNS or a server on a private network can give a different answer than the public internet sees; the check says "points to" and nothing stronger.
+
 ## 10.9 SSL Management
 
 **FR-901** Display per website: status, issuer, SANs, expiry, days remaining, renewal mechanism.
@@ -559,7 +576,7 @@ HTTP → HTTPS      ☑ Redirect
 
 | Check | Method |
 |---|---|
-| Domain resolves to this server | DNS A/AAAA lookup vs. server's public IPs |
+| Domain resolves to this server | FR-804 (A/AAAA vs. the server's addresses, plus nameservers) |
 | Port 80 reachable for the domain | Temporary probe file written to the ACME webroot (helper `acme-probe`), fetched over `http://<domain>/.well-known/acme-challenge/<token>` from the VNM host. **Best effort:** the VNM host may share a network with the server, so a pass doesn't prove Let's Encrypt can reach it. The UI says so. |
 | ACME challenge location present | The website serves `/.well-known/acme-challenge/` from the ACME webroot (see FR-903) |
 | Certbot installed | `certbot --version`; if missing, show install instructions (do not auto-install) |

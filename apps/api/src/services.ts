@@ -65,6 +65,7 @@ export async function createChange(server: ServerDoc, request: ChangeRequest) {
     const dns = await domainCheck(server, request.domain);
     if (dns.status !== 'points-here') warnings.push(`DNS: ${dns.message}`);
     else if (dns.addresses.length > dns.addresses.filter((a) => dns.serverAddresses.includes(a)).length) warnings.push(`DNS: ${dns.message}`);
+    if (dns.nameservers?.status === 'warning') warnings.push(`Nameservers: ${dns.nameservers.message}`);
   }
 
   return Change.create({
