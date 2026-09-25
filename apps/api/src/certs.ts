@@ -1,14 +1,31 @@
 import { createPrivateKey, X509Certificate } from 'node:crypto';
+import { ChangeRefused } from '@vnm/nginx';
+
+/** A refusal with technical details for "Show technical details" (never key material). */
+export class CertificateRejected extends ChangeRefused {
+  constructor(
+    message: string,
+    public details: string[],
+  ) {
+    super(message);
+  }
+}
 
 const CERT_BLOCK = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
 const KEY_BLOCK = /-----BEGIN ((?:RSA |EC )?PRIVATE KEY)-----[\s\S]+?-----END \1-----/;
 
 export interface CertificateCheck {
+  /** Plain-language problems that block the upload. */
   errors: string[];
   warnings: string[];
+  /** Technical details (parser messages, key types), shown behind "Show technical details". */
+  details: string[];
   subject: string;
   issuer: string;
+  validFrom: string;
   validTo: string;
+  /** SHA-256 fingerprint of the leaf certificate ("AB:CD:…"). */
+  fingerprint: string;
   names: string[];
   /** Normalized PEM chain (leaf first) and key, as they will be written. */
   chain: string;
@@ -31,7 +48,8 @@ export function checkCustomCertificate(chainPem: string, keyPem: string, domains
   const warnings: string[] = [];
   const blocks = chainPem.match(CERT_BLOCK) ?? [];
   const keyMatch = KEY_BLOCK.exec(keyPem);
-  const empty: CertificateCheck = { errors, warnings, subject: '', issuer: '', validTo: '', names: [], chain: '', key: '' };
+    const details: string[] = [];
+  const empty: CertificateCheck = { errors, warnings, details, subject: '', issuer: '', validFrom: '', validTo: '', fingerprint: '', names: [], chain: '', key: '' };
 
   if (blocks.length === 0) {
     errors.push('No certificate found. Paste the certificate in PEM format (-----BEGIN CERTIFICATE-----), followed by any intermediate certificates.');
@@ -52,14 +70,20 @@ export function checkCustomCertificate(chainPem: string, keyPem: string, domains
     for (const b of blocks) certs.push(new X509Certificate(b));
     leaf = certs[0]!;
   } catch (e) {
-    errors.push(`The certificate could not be read: ${(e as Error).message}`);
+    errors.push('The certificate file could not be read. Make sure it is the certificate in PEM format, not a key or a .pfx file.');
+    details.push(`certificate parser: ${(e as Error).message}`);
     return empty;
   }
   try {
-    if (!leaf.checkPrivateKey(createPrivateKey(keyMatch[0]))) errors.push('The private key does not belong to this certificate.');
+    const key = createPrivateKey(keyMatch[0]);
+    details.push(`private key: ${key.asymmetricKeyType ?? 'unknown type'}${key.asymmetricKeyDetails?.modulusLength ? ` ${key.asymmetricKeyDetails.modulusLength} bit` : ''}${key.asymmetricKeyDetails?.namedCurve ? ` ${key.asymmetricKeyDetails.namedCurve}` : ''}`);
+    details.push(`certificate key: ${leaf.publicKey.asymmetricKeyType ?? 'unknown type'}${leaf.publicKey.asymmetricKeyDetails?.modulusLength ? ` ${leaf.publicKey.asymmetricKeyDetails.modulusLength} bit` : ''}${leaf.publicKey.asymmetricKeyDetails?.namedCurve ? ` ${leaf.publicKey.asymmetricKeyDetails.namedCurve}` : ''}`);
+    if (!leaf.checkPrivateKey(key)) errors.push('The uploaded certificate does not match the uploaded private key.');
   } catch (e) {
-    errors.push(`The private key could not be read: ${(e as Error).message}`);
+    errors.push('The private key could not be read. Make sure it is the key in PEM format (-----BEGIN PRIVATE KEY-----).');
+    details.push(`key parser: ${(e as Error).message}`);
   }
+  details.push(`subject: ${leaf.subject.replace(/\n/g, ', ')}`, `issuer: ${leaf.issuer.replace(/\n/g, ', ')}`, `SHA-256: ${leaf.fingerprint256}`, `certificates in chain: ${certs.length}`);
 
   const validFrom = new Date(leaf.validFrom);
   const validTo = new Date(leaf.validTo);
@@ -88,6 +112,9 @@ export function checkCustomCertificate(chainPem: string, keyPem: string, domains
   return {
     errors,
     warnings,
+    details,
+    validFrom: validFrom.toISOString(),
+    fingerprint: leaf.fingerprint256,
     subject: cn ?? leaf.subject,
     issuer: /O=([^\n,]+)/.exec(leaf.issuer)?.[1] ?? /CN=([^\n,]+)/.exec(leaf.issuer)?.[1] ?? leaf.issuer,
     validTo: validTo.toISOString(),

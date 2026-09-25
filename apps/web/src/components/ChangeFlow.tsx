@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api, type ChangeInfo, type ChangeStatus, type Impact, type Risk, type Step } from '../api';
+import { CertificateChange } from './CertificateChange';
 import { TargetSummary, useWorkTarget } from './WorkTarget';
 import { ErrorText, Notice } from './app';
 
@@ -245,6 +246,8 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
         </ul>
       </div>
       )}
+
+      {change.certificate && <CertificateChange info={change.certificate} />}
 
       <ImpactPanel {...(change.impact ? { impact: change.impact } : {})} {...(change.risk ? { risk: change.risk } : {})} />
 

@@ -31,7 +31,10 @@ describe('custom certificate checks', () => {
 
   it('rejects a key that belongs to another certificate', () => {
     const other = makeCert('other', ['other.example.com']);
-    expect(checkCustomCertificate(good.cert, other.key, ['shop.example.com']).errors.join()).toContain('does not belong to this certificate');
+    const mismatch = checkCustomCertificate(good.cert, other.key, ['shop.example.com']);
+    expect(mismatch.errors.join()).toContain('does not match the uploaded private key');
+    expect(mismatch.details.join(' ')).toMatch(/private key: .*certificate key: /);
+    expect(mismatch.details.join(' ')).not.toContain('PRIVATE KEY');
   });
 
   it('warns when the certificate does not cover a domain', () => {

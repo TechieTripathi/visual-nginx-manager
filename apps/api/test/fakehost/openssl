@@ -1,0 +1,14 @@
+#!/bin/sh
+# Fake openssl for tests only. `s_client` "serves" the certificate configured for -servername
+# (or the file named in state/served-cert); everything else runs the real openssl.
+if [ "$1" = s_client ]; then
+  C=$VNM_FAKE_ROOT/etc/nginx; S=$VNM_FAKE_ROOT/state; name=
+  while [ $# -gt 0 ]; do [ "$1" = -servername ] && name=$2; shift; done
+  if [ -f "$S/served-cert" ]; then p=$(cat "$S/served-cert"); else
+    f=$(grep -lE "server_name[^;]*[[:space:]]$name[ ;]" "$C"/sites-enabled/* "$C"/conf.d/*.conf 2>/dev/null | head -1)
+    p=$(grep -hoE 'ssl_certificate [^;]+' "$f" 2>/dev/null | head -1 | awk '{print $2}')
+  fi
+  [ -n "$p" ] && cat "$p"
+  exit 0
+fi
+PATH=${PATH#*:} exec openssl "$@"

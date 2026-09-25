@@ -214,6 +214,8 @@ export interface Phase {
   mkdirs?: { path: string; mode: '0700' | '0755' }[];
   /** `certbot` arguments (built and validated by services.ts). */
   certbot?: string[];
+  /** After reload, these names must be served with this certificate (SHA-256 fingerprint), or the phase rolls back. */
+  servedCertificate?: { fingerprint: string; domains: string[] };
 }
 
 /** Files that are Nginx configuration (certificates and keys are not parsed as config). */
@@ -258,7 +260,57 @@ async function applyFilePhase(c: Ctx, phase: Phase, current: ConfigFileInput[], 
     }).catch(() => {});
     return { status: 'rolled-back', error: health.reason };
   }
+  if (phase.servedCertificate) {
+    let served: { warning: boolean };
+    try {
+      served = await run(c, 'Check the certificate Nginx serves', () => servedCertificateCheck(c, phase.servedCertificate!));
+    } catch (e) {
+      await rollbackAfter(c, true, e);
+      throw e;
+    }
+    if (served.warning) return { status: 'applied-with-warnings', error: '' };
+  }
   return { status: health.warnings ? 'applied-with-warnings' : 'applied', error: '' };
+}
+
+const normFingerprint = (f: string) => f.replace(/^.*=/, '').replace(/[^0-9a-f]/gi, '').toUpperCase();
+
+/**
+ * Certificate spec §8: connects to Nginx over TLS (with SNI) for each name and compares the
+ * served certificate with the new one. Returns the problem in `value`, or null when all match.
+ */
+async function servedCertificateCheck(c: Ctx, want: { fingerprint: string; domains: string[] }) {
+  const names = new Set(want.domains);
+  const probes: Probe[] = [];
+  for (const s of c.afterModel!.servers.filter((x) => x.enabled)) {
+    const domain = s.domains.find((d) => names.has(d) && /^[a-z0-9.-]+$/.test(d));
+    if (!domain || probes.some((p) => p.domain === domain)) continue;
+    const l = s.listen.find((x) => x.ssl && !x.unix && !x.proxyProtocol && x.port);
+    if (!l) continue;
+    const address = !l.address || l.address === '*' || l.address === '0.0.0.0' ? '127.0.0.1' : l.address === '::' || l.address === '[::]' ? '::1' : l.address.replace(/^\[|\]$/g, '');
+    probes.push({ domain, port: l.port!, address, scheme: 'https' });
+  }
+  const expected = normFingerprint(want.fingerprint);
+  const lines: string[] = [];
+  let warning = false;
+  for (const p of probes) {
+    const addr = p.address.includes(':') ? `[${p.address}]` : p.address;
+    const r = await c.remote.script('servedCert', [p.domain, String(p.port), addr], { timeoutMs: 15_000 });
+    const got = r.stdout.toString().trim();
+    if (got === 'skip') {
+      warning = true;
+      lines.push(`${p.domain}: not checked (openssl is not installed on the server)`);
+    } else if (!got) {
+      throw new StepFailed(`New certificate was NOT activated: ${p.domain} did not answer over HTTPS on port ${p.port}. The previous certificate and configuration have been restored.`);
+    } else if (normFingerprint(got) !== expected) {
+      throw new StepFailed(`New certificate was NOT activated: Nginx still serves a different certificate for ${p.domain} (fingerprint ${got.slice(0, 23)}…). The previous certificate and configuration have been restored.`);
+    } else lines.push(`${p.domain}: new certificate`);
+  }
+  if (!probes.length) {
+    warning = true;
+    lines.push('no HTTPS listener to check');
+  }
+  return { value: { warning }, detail: lines.join('; '), warning };
 }
 
 /** FR-903: certbot certonly --webroot (never --nginx); the certificate file must exist afterwards. */
