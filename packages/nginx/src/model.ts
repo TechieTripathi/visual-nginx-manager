@@ -256,6 +256,10 @@ function buildServer(n: ENode, enabled: boolean, ctx: Ctx): ServerBlock {
     }
   };
   walkLocations(children, false);
+  for (const r of routes) {
+    if (r.match === 'regex' || r.match === 'regex_nocase') partial(`regex location "${r.path}" at line ${r.source.line} (shown, not edited)`);
+    else if (r.nested) partial(`nested location "${r.path}" at line ${r.source.line} (shown, not edited)`);
+  }
 
   const serverRoot = find('root')?.d.args[0];
   const rootRoute = routes.find((r) => r.path === '/' && (r.match === 'prefix' || r.match === 'prefix_priority'));
@@ -333,7 +337,8 @@ function buildRoute(loc: ENode, server: ENode, serverId: string, index: number, 
 
   const type: RouteType = target ? 'reverse_proxy' : redirect ? 'redirect' : root || alias || find('try_files') ? 'static' : 'other';
   const editable =
-    serverLevel !== 'readonly' && !!target && !target.hasVariables && !target.upstream && !!proxyPass && proxyPass.file === server.file && !nested;
+    serverLevel !== 'readonly' && !!target && !target.hasVariables && !target.upstream && !!proxyPass && proxyPass.file === server.file && !nested &&
+    match !== 'regex' && match !== 'regex_nocase';
 
   const id = `${serverId}.r${index}`;
   ctx.refs.routes.set(id, { location: loc, proxyPass, server });

@@ -73,7 +73,7 @@ const changeSchema = new Schema(
     expected: Schema.Types.Mixed,
     /** SHA-256 of each file this change touches, taken when the preview was built (drift check). */
     baseHashes: Schema.Types.Mixed,
-    status: { type: String, enum: ['previewed', 'running', 'applied', 'applied-with-warnings', 'failed', 'rolled-back', 'cancelled'], default: 'previewed' },
+    status: { type: String, enum: ['previewed', 'running', 'applied', 'applied-with-warnings', 'failed', 'rolled-back', 'rollback-failed', 'cancelled'], default: 'previewed' },
     steps: [stepSchema],
     error: String,
     backupDir: String,

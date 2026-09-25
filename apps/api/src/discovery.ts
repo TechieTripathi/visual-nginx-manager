@@ -5,7 +5,10 @@ import type { Remote } from './ssh/remote.js';
 export interface RemoteFile {
   path: string;
   realPath: string;
+  /** File content; null when missing or not a readable regular file. */
   bytes: Buffer | null;
+  /** Something (file, directory, link…) exists at the path. */
+  exists: boolean;
 }
 
 export interface SnapshotFile {
@@ -26,6 +29,7 @@ export interface NginxInfo {
   confPath?: string;
   masterPid?: number;
   workerPids?: number[];
+  pidFile?: string;
   serviceManager?: 'systemd' | 'direct';
   errorLog?: string;
   testOutput?: string;
@@ -55,9 +59,12 @@ export async function readRemoteFiles(remote: Remote, paths: string[], sudo: boo
   const parts = r.stdout.toString('utf8').split('\0');
   const out: RemoteFile[] = [];
   for (let i = 0; i + 2 < parts.length; i += 3) {
-    const b64 = parts[i + 2]!;
-    out.push({ path: parts[i]!, realPath: parts[i + 1]!, bytes: b64 === '!' ? null : Buffer.from(b64, 'base64') });
+    const c = parts[i + 2]!;
+    const bytes = c.startsWith('!') ? null : Buffer.from(c, 'base64');
+    out.push({ path: parts[i]!, realPath: parts[i + 1]!, bytes, exists: c !== '!missing' });
   }
+  // A failed or partial read must never look like "file missing" (drift check relies on this).
+  if (r.code !== 0 || out.length !== paths.length) throw new Error(`Reading files on the server failed: ${r.stderr.trim() || 'incomplete output'}`);
   return out;
 }
 
@@ -68,14 +75,15 @@ export function loadedFilesFromDump(dump: string): string[] {
   return paths;
 }
 
-export function parseProcesses(ps: string): { masterPid?: number; workerPids: number[] } {
+export function parseProcesses(ps: string, preferredMaster?: number): { masterPid?: number; workerPids: number[] } {
   let masterPid: number | undefined;
   const workers: { pid: number; ppid: number }[] = [];
   for (const line of ps.split('\n')) {
     const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
     if (!m) continue;
     const [pid, ppid, args] = [Number(m[1]), Number(m[2]), m[3]!];
-    if (/^nginx: master process/.test(args)) masterPid = pid;
+    // Several masters can be visible (e.g. nginx in Docker containers): prefer the one in our pid file.
+    if (/^nginx: master process/.test(args) && (masterPid === undefined || pid === preferredMaster)) masterPid = pid;
     else if (/^nginx: worker process/.test(args)) workers.push({ pid, ppid });
   }
   return { ...(masterPid ? { masterPid } : {}), workerPids: workers.filter((w) => w.ppid === masterPid).map((w) => w.pid) };
@@ -96,9 +104,10 @@ export function parseListeners(ss: string): Listener[] {
   return out;
 }
 
-export async function processInfo(remote: Remote) {
+export async function processInfo(remote: Remote, pidFile = '/run/nginx.pid') {
+  const pid = Number((await remote.script('readPid', [pidFile])).stdout.toString().trim()) || undefined;
   const ps = await remote.run(['ps', '-eo', 'pid=,ppid=,args=']);
-  return parseProcesses(ps.stdout.toString());
+  return parseProcesses(ps.stdout.toString(), pid);
 }
 
 export async function discover(remote: Remote): Promise<DiscoveryResult> {
@@ -169,9 +178,25 @@ export async function discover(remote: Remote): Promise<DiscoveryResult> {
     inputs.push({ path: f.path, realPath: f.realPath, text, utf8 });
   }
 
-  const analysis = analyze({ mainPath: confPath, files: inputs });
+  let analysis = analyze({ mainPath: confPath, files: inputs });
+  // Keep only files our own include resolution reaches (or disabled-site candidates): a comment line that
+  // imitates an `nginx -T` file marker must not make VNM store or show an arbitrary file.
+  const reachable = (f: { path: string }) =>
+    analysis.config.loaded.has(f.path) || [...dirs].some((d) => dirname(f.path) === d);
+  if (files.some((f) => !reachable(f))) {
+    for (const f of files.filter((f) => !reachable(f))) problems.push(`Ignored ${f.path}: listed by nginx -T but not reached through include directives.`);
+    files.splice(0, files.length, ...files.filter(reachable));
+    analysis = analyze({ mainPath: confPath, files: inputs.filter(reachable) });
+  }
   const mainErrorLog = analysis.config.tree.find((n) => n.d.name === 'error_log')?.d.args[0];
   nginx.errorLog = mainErrorLog && mainErrorLog.startsWith('/') ? mainErrorLog : '/var/log/nginx/error.log';
+  const pidDirective = analysis.config.tree.find((n) => n.d.name === 'pid')?.d.args[0];
+  nginx.pidFile = pidDirective?.startsWith('/') ? pidDirective : '/run/nginx.pid';
+  const proc2 = await processInfo(remote, nginx.pidFile);
+  if (proc2.masterPid) {
+    nginx.masterPid = proc2.masterPid;
+    nginx.workerPids = proc2.workerPids;
+  }
 
   // Proxy targets on this machine that nothing listens on (FR-407).
   const local = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);

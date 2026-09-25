@@ -3,12 +3,9 @@
  * temp directory that looks like /etc/nginx, with fake `nginx`, `ps` and `curl` on PATH.
  * Needs a local MongoDB (uses the `vnm_test` database); skipped if none is running.
  */
-import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import mongoose from 'mongoose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { config } from '../src/config.js';
@@ -16,50 +13,13 @@ import { encrypt, setMasterKeyForTests } from '../src/crypto.js';
 import { Change, Server, type ServerDoc } from '../src/models.js';
 import { runChange } from '../src/pipeline.js';
 import { createChange, createRestore, runDiscovery } from '../src/services.js';
-import type { ExecResult, RawExec } from '../src/ssh/remote.js';
-import { Remote } from '../src/ssh/remote.js';
 import { setSessionFactoryForTests } from '../src/ssh/sessions.js';
+import { createFakeHost, type FakeHost } from './fakehost/fakehost.js';
 
-const repo = fileURLToPath(new URL('../../../', import.meta.url));
-const fakeBin = fileURLToPath(new URL('./fakehost/', import.meta.url));
-
+let host: FakeHost;
 let root: string;
-const C = () => join(root, 'etc/nginx');
-const state = (f: string) => join(root, 'state', f);
-
-const localExec: RawExec = (command, stdin, timeoutMs) =>
-  new Promise<ExecResult>((resolve, reject) => {
-    const p = spawn('sh', ['-c', command], { env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, VNM_FAKE_ROOT: root } });
-    const out: Buffer[] = [];
-    let err = '';
-    const t = setTimeout(() => p.kill(), timeoutMs);
-    p.stdout.on('data', (d: Buffer) => out.push(d));
-    p.stderr.on('data', (d: Buffer) => (err += d.toString()));
-    p.on('error', reject);
-    p.on('close', (code) => {
-      clearTimeout(t);
-      resolve({ code: code ?? -1, stdout: Buffer.concat(out), stderr: err });
-    });
-    p.stdin.end(stdin ?? undefined);
-  });
-
-function buildFakeServerTree() {
-  root = mkdtempSync(join(tmpdir(), 'vnmtest'));
-  mkdirSync(join(root, 'state'));
-  writeFileSync(state('gen'), '0');
-  mkdirSync(join(C(), 'sites-enabled'), { recursive: true });
-  cpSync(join(repo, 'lab/nginx/sites-available'), join(C(), 'sites-available'), { recursive: true });
-  cpSync(join(repo, 'lab/nginx/snippets'), join(C(), 'snippets'), { recursive: true });
-  const main = readFileSync(join(repo, 'packages/nginx/test/fixtures/nginx.conf'), 'utf8')
-    .replaceAll('/etc/nginx/', `${C()}/`)
-    .replace(/^\s*include .*modules-enabled.*\n/m, '')
-    .replace(/^\s*include .*mime\.types;\n/m, '');
-  writeFileSync(join(C(), 'nginx.conf'), main);
-  for (const s of ['api.lab.test.conf', 'app.lab.test.conf', 'static.lab.test.conf', 'redirect.lab.test.conf']) {
-    symlinkSync(`../sites-available/${s}`, join(C(), 'sites-enabled', s));
-  }
-  config.backupRoot = join(root, 'backups');
-}
+const C = () => host.confDir;
+const state = (f: string) => host.state(f);
 
 let mongoUp = true;
 let server: ServerDoc;
@@ -71,12 +31,7 @@ beforeAll(async () => {
     mongoUp = false;
   }
   setMasterKeyForTests(randomBytes(32));
-  setSessionFactoryForTests(async () => ({
-    conn: { exec: localExec, hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:test' }, close() {}, onClose() {} },
-    remote: new Remote(localExec, 'root'),
-    privilege: 'root',
-    privilegeDetail: 'fake host',
-  }));
+  setSessionFactoryForTests(() => host.session());
 });
 
 afterAll(async () => {
@@ -90,7 +45,9 @@ afterAll(async () => {
 beforeEach(async (t) => {
   if (!mongoUp) t.skip();
   if (root) rmSync(root, { recursive: true, force: true });
-  buildFakeServerTree();
+  host = createFakeHost();
+  root = host.root;
+  config.backupRoot = join(root, 'backups');
   await mongoose.connection.dropDatabase();
   server = (await Server.create({ name: 'fake', host: '127.0.0.1', username: 'root', authType: 'password', secret: encrypt('x') })) as ServerDoc;
 });
@@ -134,13 +91,44 @@ describe('change pipeline on a fake host', () => {
 
   it('never reloads when nginx -t fails, and restores the file byte-for-byte (NFR-301)', async () => {
     const before = readFileSync(API(), 'utf8');
-    const change = await proxyChange(4000);
-    writeFileSync(state('fail-test'), '127.0.0.1:4000');
+    const change = await proxyChange(4100);
+    // Only the new target makes the fake `nginx -t` fail, so the restored config passes.
+    writeFileSync(state('fail-test'), '127.0.0.1:4100');
     const done = await apply(change._id);
     expect(done.status).toBe('rolled-back');
     expect(done.error).toContain('nginx -t failed');
+    expect(done.error).not.toContain('Restoring the previous configuration then failed');
+    expect(done.steps.find((s) => s.step === 'Restore previous configuration')?.status).toBe('ok');
     expect(readFileSync(API(), 'utf8')).toBe(before);
     expect(reloads()).toBe(0);
+  });
+
+  it('reports rollback-failed (not rolled-back) when the restored config also fails nginx -t', async () => {
+    const change = await proxyChange(4100);
+    writeFileSync(state('fail-test'), 'proxy_pass'); // every config fails, including the restored one
+    const done = await apply(change._id);
+    expect(done.status).toBe('rollback-failed');
+    expect(done.error).toContain('Restoring the previous configuration then failed');
+    expect(reloads()).toBe(0);
+  });
+
+  it('runs a change only once even if Apply is sent twice', async () => {
+    const change = await proxyChange(4000);
+    const [a, b] = await Promise.all([runChange(String(change._id)), runChange(String(change._id))]);
+    expect([a, b].sort()).toEqual([false, true]);
+    const done = (await Change.findById(change._id))!;
+    expect(done.status).toBe('applied');
+    expect(reloads()).toBe(1);
+  });
+
+  it('refuses to create a site when something already exists at the sites-enabled path', async () => {
+    await runDiscovery(server);
+    const change = await createChange(server, { kind: 'create-reverse-proxy', domain: 'x.lab.test', target: { scheme: 'http', host: '127.0.0.1', port: 3000 } });
+    mkdirSync(join(C(), 'sites-enabled/x.lab.test.conf'));
+    const done = await apply(change._id);
+    expect(done.status).toBe('failed');
+    expect(done.error).toContain('changed since the preview');
+    expect(existsSync(join(C(), 'sites-available/x.lab.test.conf'))).toBe(false);
   });
 
   it('rolls back and reloads again when a previously healthy site stops responding', async () => {

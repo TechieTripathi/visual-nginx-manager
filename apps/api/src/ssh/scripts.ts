@@ -11,11 +11,16 @@ export const SCRIPTS = {
 done
 command -v nginx || exit 127`,
 
-  /** For each path: "<path>\\0<realpath>\\0<base64 or !>\\0". */
+  /**
+   * For each path: "<path>\\0<realpath>\\0<content>\\0" where content is base64 for a readable regular file,
+   * "!missing" when nothing exists at the path, and "!other" for anything else (directory, dangling link, unreadable).
+   */
   readFiles: `for p do
   r=$(readlink -f -- "$p" 2>/dev/null) || r=$p
   printf '%s\\0%s\\0' "$p" "$r"
-  if [ -f "$p" ] && [ -r "$p" ]; then base64 -w0 -- "$p"; else printf '!'; fi
+  if [ -f "$p" ] && [ -r "$p" ]; then base64 -w0 -- "$p"
+  elif [ -e "$p" ] || [ -L "$p" ]; then printf '!other'
+  else printf '!missing'; fi
   printf '\\0'
 done`,
 
@@ -41,21 +46,27 @@ d=$(mktemp -d /tmp/vnm.XXXXXXXX) || exit 1
 cat > "$d/content" || exit 1
 echo "$d/content"`,
 
-  /** $1 = uploaded temp file, $2 = destination. Atomic replace, keeping owner/group/mode of an existing file. */
+  /**
+   * $1 = uploaded temp file, $2 = destination. Atomic replace, keeping owner/group/mode of an existing file.
+   * The temp file lives in a fresh root-only directory (mktemp -d), so nothing pre-planted in the target
+   * directory (e.g. a symlink) can redirect the root write.
+   */
   atomicWrite: `set -e
 src=$1; dst=$2
 case "$src" in /tmp/vnm.*/content) ;; *) echo "refusing source $src" >&2; exit 3 ;; esac
 dir=$(dirname -- "$dst")
-[ -d "$dir" ]
-tmp="$dir/.vnm-$(basename -- "$dst").$$"
-cat -- "$src" > "$tmp"
+[ -d "$dir" ] && [ ! -L "$dir" ]
+if [ -e "$dst" ] && [ ! -f "$dst" -o -L "$dst" ]; then echo "$dst is not a regular file" >&2; exit 4; fi
+td=$(mktemp -d "$dir/.vnm-XXXXXXXX")
+trap 'rm -rf -- "$td"' EXIT
+cat -- "$src" > "$td/f"
 if [ -e "$dst" ]; then
-  chown --reference="$dst" -- "$tmp"
-  chmod --reference="$dst" -- "$tmp"
+  chown --reference="$dst" -- "$td/f"
+  chmod --reference="$dst" -- "$td/f"
 else
-  chmod 0644 -- "$tmp"
+  chmod 0644 -- "$td/f"
 fi
-mv -f -- "$tmp" "$dst"
+mv -fT -- "$td/f" "$dst"
 rm -rf -- "$(dirname -- "$src")"`,
 
   /** $1 = backup dir, rest = files to copy (paths preserved, cp -a keeps owner/mode). */
@@ -74,8 +85,10 @@ done`,
 dir=$1; shift
 while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
   p=$1; shift
-  cp -a -- "$dir/files$p" "$p.vnm-restore"
-  mv -f -- "$p.vnm-restore" "$p"
+  td=$(mktemp -d "$(dirname -- "$p")/.vnm-XXXXXXXX")
+  cp -a -- "$dir/files$p" "$td/f"
+  mv -fT -- "$td/f" "$p"
+  rmdir -- "$td"
 done
 [ "$#" -gt 0 ] && shift
 for p do rm -f -- "$p"; done`,
@@ -93,7 +106,14 @@ case "$4" in http|https) ;; *) exit 2 ;; esac
 curl -sk -o /dev/null -w '%{http_code}' --max-time 5 --resolve "$1:$2:$3" "$4://$1:$2/" || true`,
 
   /** Removes a file or symlink VNM created or is deleting (paths validated by the caller). */
-  removeFiles: `for p do rm -f -- "$p"; done`,
+  removeFiles: `set -e
+for p do rm -f -- "$p"; done`,
+
+  /** $1 = link target, $2 = link path. Fails if anything already exists at $2. */
+  symlink: `ln -sT -- "$1" "$2"`,
+
+  /** $1 = pid file: prints the master pid. */
+  readPid: `cat -- "$1" 2>/dev/null || true`,
 } as const;
 
 export type ScriptName = keyof typeof SCRIPTS;

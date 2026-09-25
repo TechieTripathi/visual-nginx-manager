@@ -172,7 +172,8 @@ api.post(
   '/servers/:id/sudo-password',
   h(async (req, res) => {
     const s = await loadServer(String(req.params.id));
-    const { password } = z.object({ password: z.string().min(1).max(1024) }).parse(req.body);
+    // sudo reads only one line: a newline would leave the rest on the command's stdin.
+    const { password } = z.object({ password: z.string().min(1).max(1024).regex(/^[^\r\n\0]*$/, 'must be a single line') }).parse(req.body);
     registerSecret(password);
     if (!(await setSudoPassword(s, password))) throw new HttpError(400, 'sudo did not accept that password.');
     res.json({ ok: true });
@@ -293,7 +294,11 @@ api.post(
     if (c.status !== 'previewed') throw new HttpError(409, `This change is already ${c.status}.`);
     const server = await loadServer(String(c.serverId));
     // Runs in the background: the pipeline finishes even if the browser goes away.
-    void runChange(String(c._id)).then(() => runDiscovery(server).catch((e) => log.warn('re-discovery after change failed', { error: e })));
+    void runChange(String(c._id))
+      .then(async (ran) => {
+        if (ran) await runDiscovery(server);
+      })
+      .catch((e) => log.warn('change run or re-discovery failed', { error: e }));
     res.status(202).json({ id: String(c._id) });
   }),
 );
@@ -321,22 +326,38 @@ api.post(
 api.get(
   '/changes/:id/events',
   h(async (req, res) => {
-    const c = await loadChange(String(req.params.id));
-    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    const id = String(req.params.id);
+    // Subscribe before reading the stored state, so a "done" between the two can't be missed.
+    const live: { type: string }[] = [];
+    let replayed = false;
     const send = (data: unknown) => res.write(`data: ${JSON.stringify(data)}\n\n`);
-    const id = String(c._id);
-    const onEvent = (e: { type: string }) => {
-      send(e);
-      if (e.type === 'done') cleanup();
-    };
+    const heartbeat = setInterval(() => res.write(': ping\n\n'), 15_000);
     const cleanup = () => {
+      clearInterval(heartbeat);
       changeEvents.off(id, onEvent);
       res.end();
     };
+    const onEvent = (e: { type: string }) => {
+      if (!replayed) return void live.push(e);
+      send(e);
+      if (e.type === 'done') cleanup();
+    };
     changeEvents.on(id, onEvent);
-    req.on('close', () => changeEvents.off(id, onEvent));
+    req.on('close', cleanup);
+
+    const c = await loadChange(id).catch((e) => {
+      cleanup();
+      throw e;
+    });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     for (const s of c.steps) send({ type: 'step', ...s.toObject() });
-    if (!['previewed', 'running'].includes(c.status)) send({ type: 'done', status: c.status, error: c.error });
+    replayed = true;
+    if (c.status !== 'running' || live.some((e) => e.type === 'done')) {
+      const fresh = await Change.findById(id);
+      send({ type: 'done', status: fresh?.status ?? c.status, error: fresh?.error ?? c.error });
+      return cleanup();
+    }
+    for (const e of live) send(e);
   }),
 );
 

@@ -59,6 +59,14 @@ describe('set-proxy-target', () => {
     expect(() => planChange(a, { kind: 'set-proxy-target', routeId: api.routes[0]!.id, target: target as never })).toThrow(ChangeRefused);
   });
 
+  it('refuses to write back an existing proxy_pass path that could inject directives', () => {
+    const evil = labAnalysis({
+      '/etc/nginx/sites-available/api.lab.test.conf': 'server {\n    listen 80;\n    server_name api.lab.test;\n    location / {\n        proxy_pass "http://127.0.0.1:3000/x;return 301 http://evil";\n    }\n}\n',
+    });
+    const s = evil.model.servers.find((x) => x.domains.includes('api.lab.test'))!;
+    expect(() => planChange(evil, { kind: 'set-proxy-target', routeId: s.routes[0]!.id, target: { scheme: 'http', host: '127.0.0.1', port: 4000 } })).toThrow(/won't rewrite/);
+  });
+
   it('refuses routes it does not fully understand', () => {
     const old = a.model.servers.find((s) => s.domains.includes('old.lab.test'))!;
     expect(() => planChange(a, { kind: 'set-proxy-target', routeId: old.routes[0]!.id, target: { scheme: 'http', host: 'a', port: 1 } })).toThrow(/can't be edited/);

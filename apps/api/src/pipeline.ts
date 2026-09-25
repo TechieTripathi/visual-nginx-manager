@@ -27,6 +27,7 @@ const UPLOAD_PATH = /^\/tmp\/vnm\.[A-Za-z0-9]{8}\/content$/;
 
 interface Ctx {
   changeId: string;
+  serverId: string;
   server: ServerDoc;
   remote: Remote;
   nginx: NginxInfo;
@@ -34,16 +35,21 @@ interface Ctx {
   backupDir: string;
   /** Model of the configuration after the change (set once the written files are verified). */
   afterModel?: NginxModel;
+  /** Outcome of any rollback: "ok" only when restore, nginx -t and (if needed) reload all succeeded. */
+  rollback: 'none' | 'ok' | 'failed';
 }
 
 async function step(changeId: string, name: string, status: StepStatus, detail = '') {
   const entry = { step: name, status, detail, at: new Date() };
   if (status === 'running') await Change.updateOne({ _id: changeId }, { $push: { steps: entry } });
   else {
-    await Change.updateOne({ _id: changeId, 'steps.step': name }, { $set: { 'steps.$[last].status': status, 'steps.$[last].detail': detail } }, {
+    const r = await Change.updateOne({ _id: changeId, steps: { $elemMatch: { step: name, status: 'running' } } }, { $set: { 'steps.$[last].status': status, 'steps.$[last].detail': detail } }, {
       arrayFilters: [{ 'last.step': name, 'last.status': 'running' }],
     });
+    if (r.matchedCount === 0) await Change.updateOne({ _id: changeId }, { $push: { steps: entry } });
   }
+  // A running pipeline keeps its server lock alive (FR-1101).
+  await Lock.updateOne({ changeId }, { expiresAt: new Date(Date.now() + config.lockTtlMs) });
   changeEvents.emit(changeId, { type: 'step', ...entry });
 }
 
@@ -72,67 +78,78 @@ async function acquireLock(serverId: string, changeId: string): Promise<void> {
 
 const releaseLock = (serverId: string, changeId: string) => Lock.deleteOne({ serverId, changeId });
 
-/** The whole FR-11xx pipeline for one previewed change. Never throws; the outcome is stored on the change. */
-export async function runChange(changeId: string): Promise<void> {
-  const change = await Change.findById(changeId);
-  if (!change || change.status !== 'previewed') return;
-  const server = (await Server.findById(change.serverId)) as ServerDoc | null;
-  const snapshot = await Snapshot.findById(change.snapshotId);
-  if (!server || !snapshot) return;
+export type FinalStatus = 'applied' | 'applied-with-warnings' | 'failed' | 'rolled-back' | 'rollback-failed';
 
-  await Change.updateOne({ _id: changeId }, { status: 'running' });
-  const serverId = String(server._id);
-  let locked = false;
-  let status: 'applied' | 'applied-with-warnings' | 'failed' | 'rolled-back' = 'failed';
+/**
+ * The whole FR-11xx pipeline for one previewed change. Never throws; the outcome is stored on the change.
+ * Returns false if the change was not in "previewed" state (e.g. a second click on Apply).
+ */
+export async function runChange(changeId: string): Promise<boolean> {
+  // Atomic claim: only one caller can move a change from previewed to running.
+  const change = await Change.findOneAndUpdate({ _id: changeId, status: 'previewed' }, { status: 'running' }, { returnDocument: 'after' });
+  if (!change) return false;
+
+  let status: FinalStatus = 'failed';
   let error = '';
+  let locked = false;
+  let ctx: Ctx | null = null;
+  const serverId = String(change.serverId);
 
   try {
+    const server = (await Server.findById(change.serverId)) as ServerDoc | null;
+    const snapshot = await Snapshot.findById(change.snapshotId);
+    if (!server || !snapshot) throw new StepFailed('The server or its discovery snapshot no longer exists.');
     const session = await getSession(server);
     if (!session.remote.canWrite) throw new StepFailed('This connection has no root access, so changes cannot be applied.');
-    const ctx: Ctx = {
+    const nginx = snapshot.nginx as NginxInfo;
+    ctx = {
       changeId,
+      serverId,
       server,
       remote: session.remote,
-      nginx: snapshot.nginx as NginxInfo,
+      nginx: { ...nginx },
       files: change.files as PlannedFile[],
       backupDir: `${config.backupRoot}/${changeId}`,
+      rollback: 'none',
     };
+    const c = ctx;
 
-    await run(ctx, 'Lock server', async () => {
+    await run(c, 'Lock server', async () => {
       await acquireLock(serverId, changeId);
       locked = true;
       return {};
     });
-    await run(ctx, 'Check for changes made outside VNM', () => driftCheck(ctx, change.baseHashes as Record<string, string | null>));
-    const baseline = await run(ctx, 'Health baseline', () => baselineChecks(ctx, snapshot.model as NginxModel));
-    await run(ctx, 'Back up files', () => backup(ctx));
-    await Change.updateOne({ _id: changeId }, { backupDir: ctx.backupDir });
+    await run(c, 'Check for changes made outside VNM', () => driftCheck(c, change.baseHashes as Record<string, string | null>));
+    const baseline = await run(c, 'Health baseline', () => baselineChecks(c, snapshot.model as NginxModel));
+    await run(c, 'Back up files', () => backup(c));
+    await Change.updateOne({ _id: changeId }, { backupDir: c.backupDir });
 
     try {
-      await run(ctx, 'Write files', () => writeFiles(ctx));
-      await run(ctx, 'Verify written configuration', () => verifyOnDisk(ctx, snapshot.files as SnapshotFile[], change.expected as DiffEntry[]));
-      await run(ctx, 'Test configuration (nginx -t)', () => nginxTest(ctx));
+      await run(c, 'Write files', () => writeFiles(c));
+      await run(c, 'Verify written configuration', () => verifyOnDisk(c, snapshot.files as SnapshotFile[], change.expected as DiffEntry[]));
+      await run(c, 'Test configuration (nginx -t)', () => nginxTest(c));
     } catch (e) {
       // Nothing was reloaded: restore the files and prove the restored config is valid.
-      await rollbackAfter(ctx, false, e);
+      await rollbackAfter(c, false, e);
       throw e;
     }
 
-    const wasRunning = !!ctx.nginx.masterPid;
-    if (wasRunning) {
+    if (c.nginx.masterPid) {
+      let health: Health;
       try {
-        await run(ctx, 'Reload Nginx', () => reload(ctx));
+        await run(c, 'Reload Nginx', () => reload(c));
+        health = await run(c, 'Health checks', () => healthChecks(c, baseline));
       } catch (e) {
-        await rollbackAfter(ctx, true, e);
+        // Reload failed, or the checks themselves broke: the new config is not verified, so undo it.
+        await rollbackAfter(c, true, e);
         throw e;
       }
-      const health = await run(ctx, 'Health checks', () => healthChecks(ctx, baseline));
       if (health.rollback) {
-        await rollback(ctx, true);
-        await run(ctx, 'Re-check restored configuration', async () => {
-          const again = await healthChecks(ctx, baseline);
+        await rollbackAfter(c, true, new StepFailed(health.reason));
+        await run(c, 'Re-check restored configuration', async () => {
+          const again = await healthChecks(c, baseline);
           return { detail: again.detail, warning: again.warning };
-        });
+        }).catch(() => {});
         status = 'rolled-back';
         error = health.reason;
       } else status = health.warnings ? 'applied-with-warnings' : 'applied';
@@ -144,14 +161,19 @@ export async function runChange(changeId: string): Promise<void> {
     await session.remote.script('pruneBackups', [config.backupRoot, String(config.backupsToKeep)], { sudo: true }).catch(() => {});
   } catch (e) {
     error = (e as Error).message;
-    const current = await Change.findById(changeId);
-    status = current?.steps.some((s) => s.step?.startsWith('Restore')) ? 'rolled-back' : 'failed';
-    log.warn('change failed', { changeId, error });
+    // Report what really happened: a rollback only counts if restore, nginx -t and reload all succeeded.
+    status = ctx?.rollback === 'ok' ? 'rolled-back' : ctx?.rollback === 'failed' ? 'rollback-failed' : 'failed';
+    log.warn('change failed', { changeId, status, error });
   } finally {
-    if (locked) await releaseLock(serverId, changeId);
-    await Change.updateOne({ _id: changeId }, { status, error });
+    try {
+      if (locked) await releaseLock(serverId, changeId);
+      await Change.updateOne({ _id: changeId }, { status, error });
+    } catch (e) {
+      log.error('could not record change outcome', { changeId, status, error: e });
+    }
     changeEvents.emit(changeId, { type: 'done', status, error });
   }
+  return true;
 }
 
 async function driftCheck(ctx: Ctx, base: Record<string, string | null>) {
@@ -160,7 +182,8 @@ async function driftCheck(ctx: Ctx, base: Record<string, string | null>) {
   const changed: string[] = [];
   for (const f of now) {
     const expected = base[f.path];
-    const actual = f.bytes ? sha256(f.bytes) : null;
+    // Anything at a path that must not exist (directory, dangling link…) counts as drift.
+    const actual = f.bytes ? sha256(f.bytes) : f.exists ? 'exists' : null;
     if (expected !== undefined && expected !== actual) changed.push(f.path);
   }
   if (changed.length) throw new StepFailed(`These files changed since the preview was made: ${changed.join(', ')}. Refresh and review the change again.`);
@@ -193,8 +216,12 @@ function probesFor(model: NginxModel, only?: Set<string>): { probes: Probe[]; sk
 
 async function probe(remote: Remote, p: Probe): Promise<string> {
   const addr = p.address.includes(':') ? `[${p.address}]` : p.address;
-  const r = await remote.script('httpCheck', [p.domain, String(p.port), addr, p.scheme], { timeoutMs: 10_000 });
-  return r.stdout.toString().trim() || '000';
+  try {
+    const r = await remote.script('httpCheck', [p.domain, String(p.port), addr, p.scheme], { timeoutMs: 10_000 });
+    return r.stdout.toString().trim() || '000';
+  } catch {
+    return '000';
+  }
 }
 
 type Baseline = Map<string, { probe: Probe; code: string }>;
@@ -228,7 +255,7 @@ async function writeFiles(ctx: Ctx) {
     const w = await ctx.remote.script('atomicWrite', [tmp, f.path], { sudo: true });
     if (w.code !== 0) throw new StepFailed(`Writing ${f.path} failed: ${w.stderr.trim()}`);
     if (f.symlink) {
-      const l = await ctx.remote.run(['ln', '-s', '--', f.symlink.target, f.symlink.link], { sudo: true });
+      const l = await ctx.remote.script('symlink', [f.symlink.target, f.symlink.link], { sudo: true });
       if (l.code !== 0) throw new StepFailed(`Could not enable the site (${f.symlink.link}): ${l.stderr.trim()}`);
     }
   }
@@ -276,7 +303,7 @@ async function serverTime(remote: Remote): Promise<string> {
 }
 
 async function reload(ctx: Ctx) {
-  const before = await processInfo(ctx.remote);
+  const before = await processInfo(ctx.remote, ctx.nginx.pidFile);
   const since = await serverTime(ctx.remote);
   const cmd = ctx.nginx.serviceManager === 'systemd' ? ['systemctl', 'reload', 'nginx'] : [ctx.nginx.binary!, '-s', 'reload'];
   const r = await ctx.remote.run(cmd, { sudo: true });
@@ -286,7 +313,7 @@ async function reload(ctx: Ctx) {
   const old = new Set(before.workerPids);
   for (let i = 0; i < 20; i++) {
     await new Promise((res) => setTimeout(res, 250));
-    const now = await processInfo(ctx.remote);
+    const now = await processInfo(ctx.remote, ctx.nginx.pidFile);
     if (!now.masterPid) throw new StepFailed('Nginx stopped running after the reload.');
     if (now.masterPid !== before.masterPid) throw new StepFailed('The Nginx master process changed unexpectedly during reload.');
     if (now.workerPids.some((p) => !old.has(p))) {
@@ -352,7 +379,9 @@ async function healthChecks(ctx: Ctx, baseline: Baseline): Promise<{ value: Heal
 async function rollbackAfter(ctx: Ctx, reloadAfter: boolean, cause: unknown) {
   try {
     await rollback(ctx, reloadAfter);
+    ctx.rollback = 'ok';
   } catch (r) {
+    ctx.rollback = 'failed';
     throw new StepFailed(`${(cause as Error).message}. Restoring the previous configuration then failed: ${(r as Error).message} Check the server now.`);
   }
 }

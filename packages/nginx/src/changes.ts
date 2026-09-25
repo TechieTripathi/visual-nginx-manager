@@ -2,7 +2,7 @@ import { parseConfig, type ConfigFileInput, type ParsedConfig } from './config.j
 import { semanticDiff, type DiffEntry } from './diff.js';
 import { buildModel, type ModelRefs, type NginxModel } from './model.js';
 import { basename, dirname, globToRegExp, join } from './paths.js';
-import { formatTarget, isValidDomain, validateTarget, type TargetInput } from './validate.js';
+import { formatTarget, isValidDomain, isValidUrlPath, validateTarget, type TargetInput } from './validate.js';
 
 /** Replace [start, end) of the original text with `text`. */
 export interface Edit {
@@ -95,7 +95,12 @@ function planSetProxyTarget(a: Analysis, req: Extract<ChangeRequest, { kind: 'se
 
   const file = a.config.files.get(handle.proxyPass.file)!;
   const argToken = handle.proxyPass.d.argTokens[0]!;
-  const newRaw = formatTarget(req.target, route.target?.path ?? '');
+  // The existing URI part is written back unquoted, so it must be as safe as user input.
+  const keptPath = req.target.path ?? route.target?.path ?? '';
+  if (keptPath !== '' && !isValidUrlPath(keptPath)) {
+    throw new ChangeRefused(`The current proxy_pass path "${keptPath}" contains characters VNM won't rewrite. Edit it by hand, or set a new path.`);
+  }
+  const newRaw = formatTarget({ ...req.target, path: keptPath });
   const after = applyEdits(file.text, [{ start: argToken.start, end: argToken.end, text: newRaw }]);
   const server = a.model.servers.find((s) => s.routes.includes(route))!;
 
