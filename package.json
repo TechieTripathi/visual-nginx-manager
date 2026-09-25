@@ -16,7 +16,9 @@
     "build": "npm run build -w @vnm/nginx && npm run build -w @vnm/api && npm run build -w @vnm/web",
     "typecheck": "npm run build -w @vnm/nginx && npm run typecheck --workspaces --if-present",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "demo": "npm run build -w @vnm/nginx && concurrently -n demo-api,web -c yellow,green \"tsx apps/api/test/demo.ts\" \"npm run dev -w @vnm/web\"",
+    "start": "npm run build && node apps/api/dist/index.js"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
@@ -28,6 +30,7 @@
     "globals": "^16.5.0",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.70.1",
-    "vitest": "^5.0.1"
+    "vitest": "^5.0.1",
+    "tsx": "^4.23.15"
   }
 }

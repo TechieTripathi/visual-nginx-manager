@@ -38,6 +38,9 @@ describe('model on the lab config', () => {
     const app = server('app.lab.test');
     const regex = app.routes.find((r) => r.match === 'regex_nocase')!;
     expect(regex.path).toBe('\\.(png|jpg)$');
+    expect(regex.editable).toBe(false); // regex locations are shown, not edited (PRD 0.3)
+    expect(app.managementLevel).toBe('partial');
+    expect(app.reasons.join()).toContain('regex location');
     expect(app.routes.find((r) => r.path === '/api/')!.target).toMatchObject({ host: '127.0.0.1', port: 3000, path: '/' });
   });
 

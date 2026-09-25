@@ -1,0 +1,112 @@
+import type { ModelIssue, NginxModel } from '@vnm/nginx';
+
+export type { NginxModel, Website, ServerBlock, Route, ManagementLevel } from '@vnm/nginx';
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+    public body: Record<string, unknown>,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers: { 'x-vnm-request': '1', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  if (res.status === 204) return undefined as T;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(data.error ?? `Request failed (${res.status})`, res.status, data);
+  return data as T;
+}
+
+export const api = {
+  get: <T>(p: string) => request<T>('GET', p),
+  post: <T>(p: string, b: unknown = {}) => request<T>('POST', p, b),
+  patch: <T>(p: string, b: unknown) => request<T>('PATCH', p, b),
+  del: (p: string) => request<void>('DELETE', p),
+};
+
+export type Privilege = 'unknown' | 'root' | 'sudo' | 'sudo-password' | 'none';
+
+export interface ServerInfo {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: 'key' | 'password';
+  hasPassphrase: boolean;
+  hostKey: { algorithm: string; fingerprint: string; trustedAt: string } | null;
+  privilege: Privilege;
+  lastConnectedAt?: string;
+  sudoPasswordSet?: boolean;
+}
+
+export interface TestResult {
+  reachable: { ok: boolean; message: string };
+  hostKey?: { status: 'trusted' | 'unknown' | 'changed'; algorithm: string; fingerprint: string; expected?: string };
+  auth?: { ok: boolean; message: string };
+  privilege?: { level: Privilege; canWrite: boolean; message: string };
+}
+
+export interface SnapshotInfo {
+  id: string;
+  finishedAt: string;
+  system: Record<string, string>;
+  nginx: {
+    installed: boolean;
+    running: boolean;
+    version?: string;
+    binary?: string;
+    confPath?: string;
+    serviceManager?: string;
+    testOutput?: string;
+  };
+  listeners: { address: string; port: number; process?: string }[];
+  model: NginxModel | null;
+  problems: string[];
+  files: { path: string; realPath: string; loaded: boolean; utf8: boolean; error?: string; lines: number }[];
+  canWrite: boolean;
+  privilege: Privilege;
+}
+
+export type { ModelIssue };
+
+export type ChangeStatus = 'previewed' | 'running' | 'applied' | 'applied-with-warnings' | 'failed' | 'rolled-back' | 'rollback-failed' | 'cancelled';
+
+export interface Step {
+  step: string;
+  status: 'running' | 'ok' | 'warning' | 'failed' | 'skipped';
+  detail?: string;
+  at?: string;
+}
+
+export interface ChangeInfo {
+  id: string;
+  serverId: string;
+  summary: string;
+  diff: string;
+  warnings: string[];
+  files: { path: string; action: 'create' | 'modify' | 'delete'; symlink?: { link: string; target: string } }[];
+  status: ChangeStatus;
+  steps: Step[];
+  error?: string;
+  backupDir?: string;
+  restoreOf?: string;
+  createdAt: string;
+}
+
+export interface TargetInput {
+  scheme: 'http' | 'https';
+  host: string;
+  port: number;
+}
+
+export type ChangeRequest =
+  | { kind: 'set-proxy-target'; routeId: string; target: TargetInput }
+  | { kind: 'create-reverse-proxy'; domain: string; target: TargetInput; directory?: string };
