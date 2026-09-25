@@ -1,18 +1,23 @@
 import { useQueryClient } from '@tanstack/react-query';
+import { ChevronRightIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { api, type ChangeInfo, type ChangeStatus, type Step } from '../api';
-import { Alert, Badge, Button, ErrorText, Input } from './ui';
+import { TargetSummary, useWorkTarget } from './WorkTarget';
+import { ErrorText, Notice } from './app';
 
-export const statusView: Record<ChangeStatus, { label: string; tone: 'green' | 'amber' | 'red' | 'slate' | 'blue' }> = {
-  previewed: { label: 'Preview', tone: 'blue' },
-  running: { label: 'Running', tone: 'blue' },
-  applied: { label: '✓ Applied', tone: 'green' },
-  'applied-with-warnings': { label: '⚠ Applied with warnings', tone: 'amber' },
-  failed: { label: '✕ Not applied', tone: 'red' },
-  'rolled-back': { label: '↺ Rolled back', tone: 'amber' },
-  'partially-applied': { label: '◐ Partially applied', tone: 'amber' },
-  'rollback-failed': { label: '✕ Rollback failed — check server', tone: 'red' },
-  cancelled: { label: 'Cancelled', tone: 'slate' },
+export const statusView: Record<ChangeStatus, { label: string; tone: 'success' | 'warning' | 'danger' | 'muted' | 'info' }> = {
+  previewed: { label: 'Preview', tone: 'info' },
+  running: { label: 'Running', tone: 'info' },
+  applied: { label: '✓ Applied', tone: 'success' },
+  'applied-with-warnings': { label: '⚠ Applied with warnings', tone: 'warning' },
+  failed: { label: '✕ Not applied', tone: 'danger' },
+  'rolled-back': { label: '↺ Rolled back', tone: 'warning' },
+  'partially-applied': { label: '◐ Partially applied', tone: 'warning' },
+  'rollback-failed': { label: '✕ Rollback failed — check server', tone: 'danger' },
+  cancelled: { label: 'Cancelled', tone: 'muted' },
 };
 
 const stepIcon: Record<Step['status'], string> = { running: '…', ok: '✓', warning: '⚠', failed: '✕', skipped: '–' };
@@ -21,7 +26,7 @@ const stepColor: Record<Step['status'], string> = {
   ok: 'text-emerald-700',
   warning: 'text-amber-700',
   failed: 'text-red-700',
-  skipped: 'text-slate-500',
+  skipped: 'text-muted-foreground',
 };
 
 export function Diff({ text }: { text: string }) {
@@ -57,7 +62,7 @@ export function Steps({ steps }: { steps: Step[] }) {
           </span>
           <div className="min-w-0">
             <span className="font-medium">{s.step}</span>
-            {s.detail && <div className="break-words text-xs text-slate-600">{s.detail}</div>}
+            {s.detail && <div className="break-words text-xs text-muted-foreground">{s.detail}</div>}
           </div>
         </li>
       ))}
@@ -129,52 +134,55 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
     }
   }
 
+  const target = useWorkTarget();
   const v = statusView[change.status];
   return (
     <div className="space-y-4">
+      <TargetSummary />
       <div>
-        <div className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Change</div>
+        <div className="text-xs text-muted-foreground">Change</div>
         <div className="mt-0.5 font-medium">{change.summary}</div>
       </div>
 
       {change.files.length > 0 && (
       <div>
-        <div className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Files</div>
+        <div className="text-xs text-muted-foreground">Files</div>
         <ul className="mt-1 space-y-0.5 font-mono text-xs">
           {change.files.map((f) => (
             <li key={f.path}>
-              <Badge tone={f.action === 'create' ? 'green' : f.action === 'delete' ? 'red' : 'blue'}>{f.action}</Badge> {f.path}
-              {f.symlink && <span className="text-slate-500"> (link {f.symlink.link})</span>}
+              <Badge variant={f.action === 'create' ? 'success' : f.action === 'delete' ? 'danger' : 'info'}>{f.action}</Badge> {f.path}
+              {f.symlink && <span className="text-muted-foreground"> (link {f.symlink.link})</span>}
             </li>
           ))}
         </ul>
-        <p className="mt-1 text-xs text-slate-500">Other configuration: no changes.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Other configuration: no changes.</p>
       </div>
       )}
 
       {change.warnings.map((w) => (
-        <Alert key={w} tone="amber">
+        <Notice key={w} tone="warning">
           {w}
-        </Alert>
+        </Notice>
       ))}
 
       {change.diff && (
         <div>
-          <Button variant="ghost" onClick={() => setShowDiff(!showDiff)} aria-expanded={showDiff}>
-            {showDiff ? '▾ Hide diff' : '▸ Show diff'}
+          <Button variant="ghost" size="sm" className="-ml-2" onClick={() => setShowDiff(!showDiff)} aria-expanded={showDiff}>
+            <ChevronRightIcon className={showDiff ? 'rotate-90' : ''} aria-hidden />
+            {showDiff ? 'Hide diff' : 'Show diff'}
           </Button>
           {showDiff && <Diff text={change.diff} />}
         </div>
       )}
 
       {steps.length > 0 && (
-        <div className="rounded-md bg-slate-50 p-3 ring-1 ring-slate-200">
+        <div className="rounded-md border bg-muted/50 p-3">
           <Steps steps={steps} />
         </div>
       )}
 
       {finished && (
-        <Alert tone={v.tone === 'green' ? 'green' : v.tone === 'red' ? 'red' : 'amber'} title={v.label}>
+        <Notice tone={v.tone === 'success' || v.tone === 'danger' ? v.tone : 'warning'} title={v.label}>
           {change.status === 'applied' && (change.kind === 'service' ? 'Done. Every check passed.' : 'The change is live and every check passed.')}
           {change.status === 'applied-with-warnings' && 'The change is live. Review the warnings above; you can restore it from History.'}
           {change.status === 'rolled-back' && <>A check failed, so VNM restored your previous configuration. {change.error}</>}
@@ -185,7 +193,7 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
               The change failed and VNM could not fully restore the previous configuration. Check the server now; the backup is in {change.backupDir}. {change.error}
             </>
           )}
-        </Alert>
+        </Notice>
       )}
 
       <ErrorText error={error} />
@@ -199,15 +207,15 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
 
       {change.status === 'previewed' && (
         <div className="flex justify-end gap-2">
-          <Button onClick={() => api.post(`/changes/${change.id}/cancel`).then(() => onClose?.())}>Cancel</Button>
+          <Button variant="outline" onClick={() => api.post(`/changes/${change.id}/cancel`).then(() => onClose?.())}>Cancel</Button>
           <Button
-            variant={change.confirmText ? 'danger' : 'primary'}
+            variant={change.confirmText ? 'destructive' : 'default'}
             onClick={apply}
             busy={busy}
             disabled={!canWrite || (!!change.confirmText && confirm !== change.confirmText)}
             title={canWrite ? '' : 'Read-only connection'}
           >
-            {change.kind === 'service' ? change.summary.split(' on ')[0] : 'Apply change'}
+            {change.kind === 'service' ? change.summary : `Apply to ${target?.website?.name ?? target?.server.name ?? 'server'}`}
           </Button>
         </div>
       )}

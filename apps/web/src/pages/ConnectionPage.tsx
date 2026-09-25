@@ -1,9 +1,11 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { api } from '../api';
 import { ConnectionPanel } from '../components/ConnectionPanel';
-import { Button, ErrorText, Input, Modal, PageHeader } from '../components/ui';
+import { ErrorText, Modal, PageHeader } from '../components/app';
 import { useServer } from './ServerLayout';
 
 /** Connection checks, host key, sudo password — and removing the server from VNM. */
@@ -26,13 +28,13 @@ export function ConnectionPage() {
       <PageHeader level={2} title="Connection" description="Check that VNM can reach this server, and what it is allowed to do there." />
       <ConnectionPanel server={s} autoTest={!s.hostKey} onReady={onConnectionReady} />
 
-      <section className="rounded-lg bg-white p-4 ring-1 ring-red-200">
+      <section className="rounded-lg border border-red-200 bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">Remove server from VNM</h3>
-            <p className="mt-0.5 text-sm text-slate-600">Deletes its credentials, host key and history from VNM. Nothing on the server itself changes.</p>
+            <h3 className="text-sm font-semibold text-foreground">Remove server from VNM</h3>
+            <p className="mt-0.5 text-sm text-muted-foreground">Deletes its credentials, host key and history from VNM. Nothing on the server itself changes.</p>
           </div>
-          <Button variant="danger" onClick={() => setDeleting(true)}>
+          <Button variant="destructive" onClick={() => setDeleting(true)}>
             Remove server
           </Button>
         </div>
@@ -48,8 +50,8 @@ export function ConnectionPage() {
             </label>
             <ErrorText error={remove.error} />
             <div className="flex justify-end gap-2">
-              <Button onClick={() => setDeleting(false)}>Cancel</Button>
-              <Button variant="danger" disabled={confirmName !== s.name} busy={remove.isPending} onClick={() => remove.mutate()}>
+              <Button variant="outline" onClick={() => setDeleting(false)}>Cancel</Button>
+              <Button variant="destructive" disabled={confirmName !== s.name} busy={remove.isPending} onClick={() => remove.mutate()}>
                 Remove server
               </Button>
             </div>

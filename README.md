@@ -169,6 +169,8 @@ Temporary upload files in `/tmp/vnm.*` are removed after each write.
 
 ## 6. Settings (environment variables)
 
+Put them in env files at the repo root, copied from `.env.example`: `.env` is loaded by `npm run dev`, `.env.prod` by `npm start`. Both are gitignored. Variables already set in your shell win over the files. Paths must be absolute (`~` is not expanded).
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `VNM_MONGO_URL` | `mongodb://127.0.0.1:27017/vnm` | MongoDB connection |

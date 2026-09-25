@@ -1,165 +1,190 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState, type ReactNode } from 'react';
-import { Link, NavLink, useMatch } from 'react-router';
-import { api, type ServerInfo, type SnapshotInfo } from '../api';
-import { Icon, type IconName } from './Icon';
-import { cx } from './ui';
+import { FileTextIcon, GlobeIcon, HistoryIcon, LayoutDashboardIcon, PlugIcon, PlusIcon, ServerIcon, type LucideIcon } from 'lucide-react';
+import { Fragment, type ReactNode } from 'react';
+import { Link, NavLink, useLocation, useMatch, useSearchParams } from 'react-router';
+import { api, type ServerInfo, type SnapshotInfo } from '@/api';
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from '@/components/ui/breadcrumb';
+import { Separator } from '@/components/ui/separator';
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarRail,
+  SidebarTrigger,
+  useSidebar,
+} from '@/components/ui/sidebar';
+import { ServerAvatar } from './app';
+import { ServerSwitcher } from './ServerSwitcher';
 
-const itemCls = ({ isActive }: { isActive: boolean }) =>
-  cx(
-    'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-600',
-    isActive ? 'bg-emerald-50 font-medium text-emerald-900' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
-  );
+const sections: { path: string; label: string; icon: LucideIcon }[] = [
+  { path: '', label: 'Overview', icon: LayoutDashboardIcon },
+  { path: '/websites', label: 'Websites', icon: GlobeIcon },
+  { path: '/files', label: 'Config files', icon: FileTextIcon },
+  { path: '/history', label: 'History', icon: HistoryIcon },
+  { path: '/connection', label: 'Connection', icon: PlugIcon },
+];
 
-function Item({ to, icon, end, count, children }: { to: string; icon: IconName; end?: boolean; count?: number; children: ReactNode }) {
+/** The id of the server the current page belongs to, if any. */
+function useCurrentServerId() {
+  const m = useMatch('/servers/:id/*');
+  return m?.params.id && m.params.id !== 'new' ? m.params.id : undefined;
+}
+
+const useSnapshot = (id?: string) =>
+  useQuery({ queryKey: ['snapshot', id], queryFn: () => api.get<SnapshotInfo | null>(`/servers/${id}/snapshot`), enabled: !!id });
+
+function NavItem({ to, end, icon: I, label, badge }: { to: string; end?: boolean; icon: LucideIcon; label: string; badge?: number }) {
+  const { setOpenMobile } = useSidebar();
+  const active = !!useMatch({ path: to, end: !!end });
   return (
-    <NavLink to={to} end={end} className={itemCls}>
-      <Icon name={icon} className="size-4 opacity-80" />
-      <span className="min-w-0 flex-1 truncate">{children}</span>
-      {count !== undefined && <span className="text-xs text-slate-500 tabular-nums">{count}</span>}
-    </NavLink>
+    <SidebarMenuItem>
+      <SidebarMenuButton asChild isActive={active} tooltip={label}>
+        <NavLink to={to} end={end} onClick={() => setOpenMobile(false)}>
+          <I />
+          <span>{label}</span>
+        </NavLink>
+      </SidebarMenuButton>
+      {badge !== undefined && <SidebarMenuBadge className="tabular-nums">{badge}</SidebarMenuBadge>}
+    </SidebarMenuItem>
   );
 }
 
-/** The sections of one server, shown under it while it is open. */
-function ServerSections({ id }: { id: string }) {
-  const snapshot = useQuery({ queryKey: ['snapshot', id], queryFn: () => api.get<SnapshotInfo | null>(`/servers/${id}/snapshot`) });
-  const snap = snapshot.data;
-  const base = `/servers/${id}`;
+function AppSidebar() {
+  const id = useCurrentServerId();
+  const snap = useSnapshot(id).data;
+  const { setOpenMobile } = useSidebar();
+
   return (
-    <ul className="mt-0.5 ml-4 space-y-0.5 border-l border-slate-200 pl-2" aria-label="Server sections">
-      <li>
-        <Item to={base} icon="overview" end>
-          Overview
-        </Item>
-      </li>
-      <li>
-        <Item to={`${base}/websites`} icon="globe" count={snap?.model?.websites.length}>
-          Websites
-        </Item>
-      </li>
-      <li>
-        <Item to={`${base}/files`} icon="file" count={snap?.files.length}>
-          Config files
-        </Item>
-      </li>
-      <li>
-        <Item to={`${base}/history`} icon="history">
-          History
-        </Item>
-      </li>
-      <li>
-        <Item to={`${base}/connection`} icon="plug">
-          Connection
-        </Item>
-      </li>
-    </ul>
+    <Sidebar collapsible="icon">
+      <SidebarHeader className="gap-3">
+        <Link to="/" onClick={() => setOpenMobile(false)} className="flex items-center gap-2 px-1 pt-1 font-semibold group-data-[collapsible=icon]:justify-center" aria-label="VNM home: all servers">
+          <span className="rounded bg-primary px-1.5 py-0.5 font-mono text-xs text-primary-foreground">VNM</span>
+          <span className="group-data-[collapsible=icon]:hidden">Nginx Manager</span>
+        </Link>
+        <ServerSwitcher currentId={id} />
+      </SidebarHeader>
+
+      <SidebarContent>
+        {id ? (
+          <SidebarGroup>
+            <SidebarGroupLabel>This server</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {sections.map((s) => (
+                  <NavItem
+                    key={s.label}
+                    to={`/servers/${id}${s.path}`}
+                    end={s.path === ''}
+                    icon={s.icon}
+                    label={s.label}
+                    badge={s.path === '/websites' ? snap?.model?.websites.length : s.path === '/files' ? snap?.files.length : undefined}
+                  />
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ) : (
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                <NavItem to="/" end icon={ServerIcon} label="All servers" />
+                <NavItem to="/servers/new" icon={PlusIcon} label="Connect server" />
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
+      </SidebarContent>
+
+      <SidebarFooter className="group-data-[collapsible=icon]:hidden">
+        <p className="px-2 text-xs text-muted-foreground">Every change is previewed before it is applied.</p>
+      </SidebarFooter>
+      <SidebarRail />
+    </Sidebar>
   );
 }
 
-function Sidebar({ onNavigate }: { onNavigate: () => void }) {
+/** Sticky "where am I" trail: server › section › website or file. Always visible, on every width. */
+function ContextBar() {
+  const id = useCurrentServerId();
+  const { pathname } = useLocation();
+  const [params] = useSearchParams();
   const servers = useQuery({ queryKey: ['servers'], queryFn: () => api.get<ServerInfo[]>('/servers') });
-  const match = useMatch('/servers/:id/*');
-  const current = match?.params.id !== 'new' ? match?.params.id : undefined;
+  const snap = useSnapshot(id).data;
+  const website = useMatch('/servers/:id/websites/:wid');
+  const server = servers.data?.find((s) => s.id === id);
+
+  const crumbs: { label: ReactNode; to?: string }[] = [];
+  if (!id) crumbs.push(pathname === '/servers/new' ? { label: 'Servers', to: '/' } : { label: 'Servers' });
+  if (pathname === '/servers/new') crumbs.push({ label: 'Connect server' });
+  if (id) {
+    const section = sections.find((s) => (s.path ? pathname.startsWith(`/servers/${id}${s.path}`) : pathname.replace(/\/$/, '') === `/servers/${id}`));
+    const detail = website ? (snap?.model?.websites.find((w) => w.id === website.params.wid)?.name ?? 'Website') : pathname.endsWith('/files/view') ? (params.get('path') ?? '').split('/').pop() : undefined;
+    crumbs.push({
+      label: (
+        <span className="flex min-w-0 items-center gap-2">
+          {server && <ServerAvatar id={server.id} name={server.name} className="size-6 text-[10px]" />}
+          <span className="truncate font-medium text-foreground">{server?.name ?? 'Server'}</span>
+          {server && <span className="hidden truncate font-mono text-xs text-muted-foreground md:inline">{server.host}</span>}
+        </span>
+      ),
+      to: `/servers/${id}`,
+    });
+    if (section) crumbs.push({ label: section.label, to: detail ? `/servers/${id}${section.path}` : undefined });
+    if (detail) crumbs.push({ label: <span className="font-medium text-foreground">{detail}</span> });
+  }
 
   return (
-    <div className="flex h-full flex-col" onClick={(e) => (e.target as HTMLElement).closest('a') && onNavigate()}>
-      <Link to="/" className="flex items-center gap-2 px-4 py-4 font-semibold text-slate-900">
-        <span className="rounded bg-emerald-700 px-1.5 py-0.5 font-mono text-xs text-white">VNM</span>
-        Nginx Manager
-      </Link>
-
-      <nav aria-label="Main" className="flex-1 space-y-5 overflow-y-auto px-3 pb-4">
-        <ul>
-          <li>
-            <Item to="/" icon="servers" end>
-              All servers
-            </Item>
-          </li>
-        </ul>
-
-        <div>
-          <h2 className="px-2.5 pb-1 text-xs font-medium text-slate-500">Servers</h2>
-          <ul className="space-y-0.5">
-            {servers.data?.map((s) => {
-              const open = s.id === current;
-              return (
-                <li key={s.id}>
-                  <Link
-                    to={`/servers/${s.id}`}
-                    className={cx(
-                      'flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-600',
-                      open ? 'font-medium text-slate-900' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
-                    )}
-                  >
-                    <Icon name="chevronRight" className={cx('size-3.5 text-slate-400 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
-                    <span className="min-w-0 flex-1 truncate">{s.name}</span>
-                    {!s.hostKey && <span className="text-xs text-amber-700">Setup</span>}
-                  </Link>
-                  {open && <ServerSections id={s.id} />}
-                </li>
-              );
-            })}
-            <li>
-              <Item to="/servers/new" icon="plus">
-                Connect server
-              </Item>
-            </li>
-          </ul>
-        </div>
-      </nav>
-
-      <p className="border-t border-slate-200 px-4 py-3 text-xs text-slate-500">Every change is previewed before it is applied.</p>
-    </div>
+    <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-4">
+      <SidebarTrigger aria-label="Toggle navigation (Ctrl+B)" />
+      <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-5" />
+      <Breadcrumb className="min-w-0 flex-1">
+        <BreadcrumbList className="flex-nowrap">
+          {crumbs.map((c, i) => (
+            <Fragment key={i}>
+              {i > 0 && <BreadcrumbSeparator />}
+              <BreadcrumbItem className={i === crumbs.length - 1 ? 'min-w-0' : 'min-w-0 shrink'}>
+                {c.to ? (
+                  <BreadcrumbLink asChild>
+                    <Link to={c.to} className="flex min-w-0 items-center">
+                      {c.label}
+                    </Link>
+                  </BreadcrumbLink>
+                ) : (
+                  <BreadcrumbPage className="flex min-w-0 items-center truncate">{c.label}</BreadcrumbPage>
+                )}
+              </BreadcrumbItem>
+            </Fragment>
+          ))}
+        </BreadcrumbList>
+      </Breadcrumb>
+    </header>
   );
 }
 
-/** Sidebar navigation on wide screens; a top bar with a drawer on narrow ones. */
+/** Sidebar (server switcher + that server's sections) and the page, under a sticky context bar. */
 export function AppShell({ children }: { children: ReactNode }) {
-  const [drawer, setDrawer] = useState(false);
-
-  useEffect(() => {
-    if (!drawer) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setDrawer(false);
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [drawer]);
-
   return (
-    <div className="min-h-screen">
-      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded focus:bg-white focus:px-3 focus:py-2 focus:shadow">
+    <SidebarProvider>
+      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded focus:bg-background focus:px-3 focus:py-2 focus:shadow">
         Skip to content
       </a>
-
-      <aside className="fixed inset-y-0 left-0 hidden w-64 border-r border-slate-200 bg-white lg:block">
-        <Sidebar onNavigate={() => {}} />
-      </aside>
-
-      <header className="sticky top-0 z-30 flex items-center gap-2 border-b border-slate-200 bg-white px-2 py-2 lg:hidden">
-        <button onClick={() => setDrawer(true)} className="rounded-md p-2 text-slate-600 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-emerald-600" aria-label="Open navigation" aria-expanded={drawer}>
-          <Icon name="menu" className="size-5" />
-        </button>
-        <Link to="/" className="flex items-center gap-2 font-semibold text-slate-900">
-          <span className="rounded bg-emerald-700 px-1.5 py-0.5 font-mono text-xs text-white">VNM</span>
-          Nginx Manager
-        </Link>
-      </header>
-
-      {drawer && (
-        <div className="fixed inset-0 z-40 lg:hidden">
-          <div className="absolute inset-0 bg-slate-900/40" onClick={() => setDrawer(false)} aria-hidden />
-          <aside className="absolute inset-y-0 left-0 w-72 max-w-[85vw] bg-white shadow-xl" aria-label="Navigation">
-            <button onClick={() => setDrawer(false)} className="absolute top-3 right-3 rounded-md p-1.5 text-slate-500 hover:bg-slate-100" aria-label="Close navigation" autoFocus>
-              <Icon name="close" />
-            </button>
-            <Sidebar onNavigate={() => setDrawer(false)} />
-          </aside>
-        </div>
-      )}
-
-      <main id="main" className="lg:pl-64">
-        <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8">{children}</div>
-      </main>
-    </div>
+      <AppSidebar />
+      <SidebarInset>
+        <ContextBar />
+        <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {children}
+        </main>
+      </SidebarInset>
+    </SidebarProvider>
   );
 }

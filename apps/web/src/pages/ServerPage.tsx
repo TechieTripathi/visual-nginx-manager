@@ -1,12 +1,14 @@
 import { Link, Navigate, useSearchParams } from 'react-router';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { api, type ChangeInfo, type ServiceAction } from '../api';
 import { ActionButton } from '../components/ActionButton';
 import { ConnectionPanel } from '../components/ConnectionPanel';
-import { Alert, Badge, Button, Card, EmptyState, privilegeLabel } from '../components/ui';
+import { EmptyState, Notice, Panel, privilegeLabel } from '../components/app';
 import { fileLink, useServer } from './ServerLayout';
 
 const CardLink = ({ to, children }: { to: string; children: string }) => (
-  <Link to={to} className="text-sm text-emerald-800 hover:underline">
+  <Link to={to} className="text-sm text-primary hover:underline">
     {children}
   </Link>
 );
@@ -32,13 +34,13 @@ export function ServerPage() {
         <ConnectionPanel server={s} autoTest={params.get('connect') === '1' || !s.hostKey} onReady={onConnectionReady} />
       )}
 
-      {snap === undefined && <p className="text-sm text-slate-500">Loading…</p>}
+      {snap === undefined && <p className="text-sm text-muted-foreground">Loading…</p>}
 
       {snap === null && s.hostKey && (
         <EmptyState
           title="This server hasn't been discovered yet"
           action={
-            <Button variant="primary" onClick={discover} busy={discovering}>
+            <Button variant="default" onClick={discover} busy={discovering}>
               Discover configuration
             </Button>
           }
@@ -50,7 +52,7 @@ export function ServerPage() {
       {snap && (
         <>
           {alerts.length > 0 && (
-            <Alert tone="amber" title={alerts.length === 1 ? '1 thing needs attention' : `${alerts.length} things need attention`}>
+            <Notice tone="warning" title={alerts.length === 1 ? '1 thing needs attention' : `${alerts.length} things need attention`}>
               <ul className="space-y-1">
                 {alerts.map((a) => (
                   <li key={a.key}>
@@ -63,18 +65,18 @@ export function ServerPage() {
                   </li>
                 ))}
               </ul>
-            </Alert>
+            </Notice>
           )}
 
           <div className="grid gap-4 lg:grid-cols-3">
-            <Card title="Nginx">
+            <Panel title="Nginx">
               {snap.nginx.installed ? (
                 <div className="space-y-3 text-sm">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone={snap.nginx.running ? 'green' : 'red'}>{snap.nginx.running ? '● Running' : '○ Not running'}</Badge>
-                    <span className="text-slate-600">{snap.nginx.version}</span>
+                    <Badge variant={snap.nginx.running ? 'success' : 'danger'}>{snap.nginx.running ? '● Running' : '○ Not running'}</Badge>
+                    <span className="text-muted-foreground">{snap.nginx.version}</span>
                   </div>
-                  <div className="text-slate-500">
+                  <div className="text-muted-foreground">
                     {snap.files.filter((f) => f.loaded).length} config files · {snap.nginx.serviceManager}
                     <div className="truncate font-mono text-xs">{snap.nginx.confPath}</div>
                   </div>
@@ -84,20 +86,20 @@ export function ServerPage() {
                         key={a}
                         label={serviceLabel[a]}
                         title={`${serviceLabel[a]} Nginx`}
-                        variant={a === 'stop' ? 'danger' : a === 'restart' ? 'ghost' : 'secondary'}
+                        variant={a === 'stop' ? 'destructive' : a === 'restart' ? 'ghost' : 'outline'}
                         canWrite={canWrite}
                         create={() => api.post<ChangeInfo>(`/servers/${id}/service`, { action: a })}
                       />
                     ))}
                   </div>
-                  {snap.nginx.running && <p className="text-xs text-slate-500">Reload applies the configuration without dropping connections. Restart briefly interrupts every site. Stop takes every site offline.</p>}
+                  {snap.nginx.running && <p className="text-xs text-muted-foreground">Reload applies the configuration without dropping connections. Restart briefly interrupts every site. Stop takes every site offline.</p>}
                 </div>
               ) : (
                 <p className="text-sm">Nginx is not installed on this server.</p>
               )}
-            </Card>
+            </Panel>
 
-            <Card title="Websites" actions={model && <CardLink to={`/servers/${id}/websites`}>View websites</CardLink>}>
+            <Panel title="Websites" actions={model && <CardLink to={`/servers/${id}/websites`}>View websites</CardLink>}>
               {model ? (
                 <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
                   {[
@@ -107,28 +109,28 @@ export function ServerPage() {
                     ['Disabled', model.websites.filter((w) => !w.enabled).length],
                   ].map(([label, n]) => (
                     <div key={label}>
-                      <dt className="text-slate-500">{label}</dt>
-                      <dd className="text-lg font-semibold text-slate-900 tabular-nums">{n}</dd>
+                      <dt className="text-muted-foreground">{label}</dt>
+                      <dd className="text-lg font-semibold text-foreground tabular-nums">{n}</dd>
                     </div>
                   ))}
                 </dl>
               ) : (
-                <p className="text-sm text-slate-600">No Nginx configuration could be read.</p>
+                <p className="text-sm text-muted-foreground">No Nginx configuration could be read.</p>
               )}
-            </Card>
+            </Panel>
 
-            <Card title="Access" actions={<CardLink to={`/servers/${id}/connection`}>Connection details</CardLink>}>
+            <Panel title="Access" actions={<CardLink to={`/servers/${id}/connection`}>Connection details</CardLink>}>
               <div className="space-y-2 text-sm">
-                <Badge tone={canWrite ? 'green' : 'slate'}>{privilegeLabel[snap.privilege]}</Badge>
-                <p className="text-slate-600">{canWrite ? 'You can preview and apply changes.' : 'View only. You can preview changes but not apply them.'}</p>
-                <p className="text-xs text-slate-500">
+                <Badge variant={canWrite ? 'success' : 'muted'}>{privilegeLabel[snap.privilege]}</Badge>
+                <p className="text-muted-foreground">{canWrite ? 'You can preview and apply changes.' : 'View only. You can preview changes but not apply them.'}</p>
+                <p className="text-xs text-muted-foreground">
                   {s.authType === 'key' ? 'SSH key' : 'Password'} login · host key {s.hostKey ? 'trusted' : 'not confirmed'}
                 </p>
               </div>
-            </Card>
+            </Panel>
           </div>
 
-          <Card title="System">
+          <Panel title="System">
             <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
               {[
                 ['Operating system', snap.system.os],
@@ -137,14 +139,14 @@ export function ServerPage() {
                 ['Resources', `${snap.system.cpus} CPU · ${Math.round(Number(snap.system.memoryKb) / 1024 / 1024) || '?'} GB RAM · up ${Math.floor(Number(snap.system.uptimeSeconds) / 86400) || 0} days`],
               ].map(([label, value]) => (
                 <div key={label} className="min-w-0">
-                  <dt className="text-slate-500">{label}</dt>
-                  <dd className="truncate text-slate-900" title={value}>
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="truncate text-foreground" title={value}>
                     {value || '—'}
                   </dd>
                 </div>
               ))}
             </dl>
-          </Card>
+          </Panel>
         </>
       )}
     </div>

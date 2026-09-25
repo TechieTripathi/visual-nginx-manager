@@ -1,8 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { RefreshCwIcon } from 'lucide-react';
 import { Outlet, useOutletContext, useParams } from 'react-router';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { api, type ServerInfo, type SnapshotInfo, type TestResult } from '../api';
-import { Icon } from '../components/Icon';
-import { Badge, Button, ErrorText, privilegeLabel } from '../components/ui';
+import { WorkTargetProvider } from '../components/WorkTarget';
+import { ErrorText, privilegeLabel, ServerAvatar } from '../components/app';
 
 export interface ServerContext {
   id: string;
@@ -41,7 +44,7 @@ export function ServerLayout() {
   });
 
   if (server.error) return <ErrorText error={server.error} />;
-  if (!server.data) return <p className="text-sm text-slate-500">Loading…</p>;
+  if (!server.data) return <p className="text-sm text-muted-foreground">Loading…</p>;
   const s = server.data;
   const snap = snapshot.data;
 
@@ -60,21 +63,24 @@ export function ServerLayout() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-b border-slate-200 pb-4">
-        <div className="min-w-0">
-          <h1 className="truncate text-xl font-semibold text-slate-900">{s.name}</h1>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
-            <span className="font-mono text-xs text-slate-500">
-              {s.username}@{s.host}:{s.port}
-            </span>
-            {snap?.nginx.installed && <Badge tone={snap.nginx.running ? 'green' : 'red'}>{snap.nginx.running ? 'Nginx running' : 'Nginx stopped'}</Badge>}
-            {snap && <Badge tone={snap.canWrite ? 'blue' : 'slate'}>{snap.canWrite ? `Can apply changes (${privilegeLabel[snap.privilege]})` : 'View only'}</Badge>}
-            {!s.hostKey && <Badge tone="amber">Setup not finished</Badge>}
+      <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-lg border bg-card px-4 py-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <ServerAvatar id={s.id} name={s.name} className="size-10 text-sm" />
+          <div className="min-w-0">
+            <h1 className="truncate text-lg leading-tight font-semibold">{s.name}</h1>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 font-mono text-xs text-muted-foreground">
+                {s.username}@{s.host}:{s.port}
+              </span>
+              {snap?.nginx.installed && <Badge variant={snap.nginx.running ? 'success' : 'danger'}>{snap.nginx.running ? 'Nginx running' : 'Nginx stopped'}</Badge>}
+              {snap && <Badge variant={snap.canWrite ? 'info' : 'muted'}>{snap.canWrite ? `Can apply changes (${privilegeLabel[snap.privilege]})` : 'View only'}</Badge>}
+              {!s.hostKey && <Badge variant="warning">Setup not finished</Badge>}
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-3">
           {snap && (
-            <span className="text-xs text-slate-500" title={new Date(snap.finishedAt).toLocaleString()}>
+            <span className="text-xs text-muted-foreground" title={new Date(snap.finishedAt).toLocaleString()}>
               Discovered {ago(snap.finishedAt)}
             </span>
           )}
@@ -82,17 +88,20 @@ export function ServerLayout() {
             <Button
               onClick={() => discover.mutate()}
               busy={discover.isPending}
-              variant={snap || snapshot.isLoading ? 'secondary' : 'primary'}
+              variant={snap || snapshot.isLoading ? 'outline' : 'default'}
+              size="sm"
               title="Read the configuration from the server again"
             >
-              {!discover.isPending && <Icon name="refresh" className="size-3.5" />}
+              {!discover.isPending && <RefreshCwIcon aria-hidden />}
               {snap || snapshot.isLoading ? 'Refresh' : 'Discover configuration'}
             </Button>
           )}
         </div>
       </header>
       <ErrorText error={discover.error} />
-      <Outlet context={ctx} />
+      <WorkTargetProvider value={{ server: { id: s.id, name: s.name, host: s.host } }}>
+        <Outlet context={ctx} />
+      </WorkTargetProvider>
     </div>
   );
 }

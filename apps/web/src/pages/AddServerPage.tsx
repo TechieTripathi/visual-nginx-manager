@@ -1,8 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Textarea } from '@/components/ui/textarea';
 import { api, type ServerInfo } from '../api';
-import { Alert, Button, Card, ErrorText, Field, Input, PageHeader, Textarea } from '../components/ui';
+import { ErrorText, Field, Notice, PageHeader, Panel } from '../components/app';
 
 export function AddServerPage() {
   const nav = useNavigate();
@@ -44,12 +48,12 @@ export function AddServerPage() {
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
-      <PageHeader breadcrumbs={[{ label: 'Servers', to: '/' }, { label: 'Connect server' }]} title="Connect a server" />
-      <Alert tone="blue">
+      <PageHeader title="Connect a server" description="VNM connects over SSH. Connecting only reads; nothing changes until you preview and apply a change." />
+      <Notice tone="info">
         Connecting is read-only. VNM inspects the server and changes nothing until you preview and apply a change. Credentials are
         encrypted on this machine and never sent back to the browser.
-      </Alert>
-      <Card>
+      </Notice>
+      <Panel>
         <form onSubmit={submit} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Host or IP">
@@ -67,22 +71,22 @@ export function AddServerPage() {
           </div>
 
           <fieldset>
-            <legend className="text-sm font-medium text-slate-700">Authentication</legend>
-            <div className="mt-2 flex gap-4 text-sm">
-              <label className="flex items-center gap-1.5">
-                <input type="radio" checked={authType === 'key'} onChange={() => setAuthType('key')} /> SSH private key (recommended)
+            <legend className="text-sm font-medium">Authentication</legend>
+            <RadioGroup value={authType} onValueChange={(v) => setAuthType(v as 'key' | 'password')} className="mt-2 flex flex-wrap gap-x-6 gap-y-2">
+              <label className="flex items-center gap-2 text-sm">
+                <RadioGroupItem value="key" /> SSH private key (recommended)
               </label>
-              <label className="flex items-center gap-1.5">
-                <input type="radio" checked={authType === 'password'} onChange={() => setAuthType('password')} /> Password
+              <label className="flex items-center gap-2 text-sm">
+                <RadioGroupItem value="password" /> Password
               </label>
-            </div>
+            </RadioGroup>
           </fieldset>
 
           {authType === 'key' ? (
             <>
               <Field label="Private key" hint="Paste the key or choose the file (e.g. ~/.ssh/id_ed25519 — not the .pub file).">
-                <Textarea value={form.privateKey} onChange={set('privateKey')} rows={6} required placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" spellCheck={false} />
-                <input type="file" className="mt-2 text-sm" onChange={(e) => loadKeyFile(e.target.files?.[0])} aria-label="Choose key file" />
+                <Textarea className="font-mono text-xs" value={form.privateKey} onChange={set('privateKey')} rows={6} required placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" spellCheck={false} />
+                <Input type="file" className="mt-2" onChange={(e) => loadKeyFile(e.target.files?.[0])} aria-label="Choose key file" />
               </Field>
               <Field label="Key passphrase (if the key has one)">
                 <Input type="password" value={form.passphrase} onChange={set('passphrase')} autoComplete="off" />
@@ -93,21 +97,21 @@ export function AddServerPage() {
               <Field label="Password">
                 <Input type="password" value={form.password} onChange={set('password')} required autoComplete="off" />
               </Field>
-              <Alert tone="amber">Password login is less secure than an SSH key. Consider switching to a key.</Alert>
+              <Notice tone="warning">Password login is less secure than an SSH key. Consider switching to a key.</Notice>
             </>
           )}
 
           <ErrorText error={error} />
           <div className="flex justify-end gap-2">
-            <Button type="button" onClick={() => nav('/')}>
+            <Button variant="outline" type="button" onClick={() => nav('/')}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" busy={busy}>
+            <Button type="submit" variant="default" busy={busy}>
               Save and connect
             </Button>
           </div>
         </form>
-      </Card>
+      </Panel>
     </div>
   );
 }

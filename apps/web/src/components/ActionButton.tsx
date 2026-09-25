@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
+import { Button } from '@/components/ui/button';
 import type { ChangeInfo } from '../api';
 import { ChangeFlow } from './ChangeFlow';
-import { Button, ErrorText, Modal, type Variant } from './ui';
+import { ErrorText, Modal } from './app';
 
 /**
  * A button that asks the API to plan a change (nothing happens on the server yet), then opens the
@@ -10,13 +11,15 @@ import { Button, ErrorText, Modal, type Variant } from './ui';
 export function ActionButton({
   label,
   title,
-  variant = 'secondary',
+  variant = 'outline',
+  size,
   canWrite,
   create,
 }: {
   label: ReactNode;
   title: string;
-  variant?: Variant;
+  variant?: ComponentProps<typeof Button>['variant'];
+  size?: ComponentProps<typeof Button>['size'];
   canWrite: boolean;
   create: () => Promise<ChangeInfo>;
 }) {
@@ -41,12 +44,12 @@ export function ActionButton({
 
   return (
     <>
-      <Button variant={variant} onClick={start} busy={busy} disabled={!canWrite} title={canWrite ? title : 'Read-only connection'}>
+      <Button variant={variant} size={size} onClick={start} busy={busy} disabled={!canWrite} title={canWrite ? title : 'Read-only connection'}>
         {label}
       </Button>
       {open && (
         <Modal title={title} onClose={() => setOpen(false)} wide>
-          {change ? <ChangeFlow change={change} canWrite={canWrite} onClose={() => setOpen(false)} /> : busy ? <p className="text-sm text-slate-500">Preparing preview…</p> : <ErrorText error={error} />}
+          {change ? <ChangeFlow change={change} canWrite={canWrite} onClose={() => setOpen(false)} /> : busy ? <p className="text-sm text-muted-foreground">Preparing preview…</p> : <ErrorText error={error} />}
         </Modal>
       )}
     </>

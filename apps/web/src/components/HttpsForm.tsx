@@ -1,7 +1,12 @@
 import { useState, type FormEvent } from 'react';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Textarea } from '@/components/ui/textarea';
 import { api, type ChangeInfo } from '../api';
 import { ChangeFlow } from './ChangeFlow';
-import { Alert, Button, ErrorText, Field, Input, Textarea } from './ui';
+import { ErrorText, Field, Notice } from './app';
 
 /** FR-902/903: choose Let's Encrypt or your own certificate, then preview the change. */
 export function HttpsForm({ serverId, websiteId, domains, canWrite, onClose }: { serverId: string; websiteId: string; domains: string[]; canWrite: boolean; onClose: () => void }) {
@@ -37,21 +42,21 @@ export function HttpsForm({ serverId, websiteId, domains, canWrite, onClose }: {
 
   return (
     <form onSubmit={preview} className="space-y-4">
-      <p className="text-sm text-slate-600">Names on the certificate: {domains.join(', ')}</p>
-      <fieldset className="space-y-2 text-sm">
-        <label className="flex items-start gap-2">
-          <input type="radio" className="mt-1" checked={method === 'letsencrypt'} onChange={() => setMethod('letsencrypt')} />
+      <p className="text-sm text-muted-foreground">Names on the certificate: {domains.join(', ')}</p>
+      <RadioGroup value={method} onValueChange={(v) => setMethod(v as 'letsencrypt' | 'custom')} className="gap-2 text-sm" aria-label="Certificate source">
+        <label className="flex items-start gap-2.5 rounded-md border p-3 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-sidebar-accent">
+          <RadioGroupItem value="letsencrypt" className="mt-0.5" />
           <span>
             <strong>Let's Encrypt</strong> — free, automatic, renews itself. Every name must point to this server, and <span className="font-mono">certbot</span> must be installed.
           </span>
         </label>
-        <label className="flex items-start gap-2">
-          <input type="radio" className="mt-1" checked={method === 'custom'} onChange={() => setMethod('custom')} />
+        <label className="flex items-start gap-2.5 rounded-md border p-3 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-sidebar-accent">
+          <RadioGroupItem value="custom" className="mt-0.5" />
           <span>
             <strong>Use my own certificate</strong> — e.g. from your SSL provider or company CA. You renew it yourself.
           </span>
         </label>
-      </fieldset>
+      </RadioGroup>
 
       {method === 'letsencrypt' ? (
         <Field label="Email for expiry notices (recommended)">
@@ -61,29 +66,29 @@ export function HttpsForm({ serverId, websiteId, domains, canWrite, onClose }: {
         <>
           <Field label="Certificate (PEM)" hint="Your certificate first, then any intermediate / CA bundle certificates.">
             <Textarea rows={6} value={certificate} onChange={(e) => setCertificate(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" required spellCheck={false} />
-            <input type="file" className="mt-1 text-sm" aria-label="Choose certificate file" onChange={(e) => load(setCertificate)(e.target.files?.[0])} />
+            <Input type="file" className="mt-1.5" aria-label="Choose certificate file" onChange={(e) => load(setCertificate)(e.target.files?.[0])} />
           </Field>
           <Field label="Private key (PEM)" hint="Stored on the server with mode 0600. VNM never shows it again or writes it to logs.">
             <Textarea rows={5} value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} placeholder="-----BEGIN PRIVATE KEY-----" required spellCheck={false} autoComplete="off" />
-            <input type="file" className="mt-1 text-sm" aria-label="Choose key file" onChange={(e) => load(setPrivateKey)(e.target.files?.[0])} />
+            <Input type="file" className="mt-1.5" aria-label="Choose key file" onChange={(e) => load(setPrivateKey)(e.target.files?.[0])} />
           </Field>
         </>
       )}
 
       <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={redirect} onChange={(e) => setRedirect(e.target.checked)} /> Redirect HTTP → HTTPS (recommended)
+        <Checkbox checked={redirect} onCheckedChange={(v) => setRedirect(v === true)} /> Redirect HTTP → HTTPS (recommended)
       </label>
       {method === 'letsencrypt' && (
-        <Alert tone="blue">
+        <Notice tone="info">
           Three steps, each checked: add a challenge location → issue the certificate with certbot → switch the site to HTTPS. If certbot fails, only the harmless challenge location stays.
-        </Alert>
+        </Notice>
       )}
       <ErrorText error={error} />
       <div className="flex justify-end gap-2">
-        <Button type="button" onClick={onClose}>
+        <Button variant="outline" type="button" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" variant="primary" busy={busy} disabled={!canWrite}>
+        <Button type="submit" variant="default" busy={busy} disabled={!canWrite}>
           {method === 'letsencrypt' ? 'Check and preview' : 'Check certificate and preview'}
         </Button>
       </div>
