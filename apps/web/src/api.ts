@@ -78,6 +78,8 @@ export interface SnapshotInfo {
   /** Who manages Nginx here; VNM is read-only unless it is "native" (FR-404). */
   environment: EnvironmentInfo | null;
   certificates: CertificateView[];
+  /** Certificates and logs were read in this discovery (false for older discoveries). */
+  observed: boolean;
   logs: LogSource[];
 }
 

@@ -1,6 +1,7 @@
 import { ShieldCheckIcon } from 'lucide-react';
 import { Link } from 'react-router';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import type { CertificateView, ExpiryLevel } from '../api';
 import { EmptyState, Notice, PageHeader, Panel } from '../components/app';
 import { NotDiscovered } from './NotDiscovered';
@@ -27,7 +28,7 @@ const date = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(undefined
 
 /** FR-408/409, US-704: every certificate the configuration uses, most urgent first. Metadata only, never keys. */
 export function CertificatesPage() {
-  const { id, snap } = useServer();
+  const { id, snap, discover, discovering } = useServer();
   if (!snap) return <NotDiscovered title="Certificates" />;
   const certs = [...snap.certificates].sort((a, b) => rank(a) - rank(b));
   const urgent = certs.filter((c) => c.state !== 'ok' || (c.expiry && c.expiry.level !== 'valid'));
@@ -40,7 +41,19 @@ export function CertificatesPage() {
           Renew them before they expire, or visitors will see a security error.
         </Notice>
       )}
-      {certs.length === 0 && (
+      {!snap.observed && (
+        <EmptyState
+          title="Certificates haven't been read yet"
+          action={
+            <Button onClick={discover} busy={discovering}>
+              Refresh discovery
+            </Button>
+          }
+        >
+          The last discovery ran before VNM read certificate files. Refresh to read them (read-only; nothing changes on the server).
+        </EmptyState>
+      )}
+      {snap.observed && certs.length === 0 && (
         <EmptyState title="No HTTPS certificates">None of the enabled websites use HTTPS yet. Open a website and choose Enable HTTPS.</EmptyState>
       )}
       {certs.map((c) => (
