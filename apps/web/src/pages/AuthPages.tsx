@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { PasswordInput } from '@/components/ui/password-input';
 import { api, type MeInfo } from '../api';
 import { useAuth } from '../auth';
 import { ErrorText, Field, Notice } from '../components/app';
@@ -73,7 +74,7 @@ export function LoginPage() {
           <Input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />
         </Field>
         <Field label="Password">
-          <Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          <PasswordInput autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
         </Field>
         <ErrorText error={error} />
         <Button type="submit" className="w-full" busy={busy}>
@@ -134,10 +135,10 @@ export function SignupPage() {
           <Input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
         </Field>
         <Field label="Password" hint={short ? <span className="text-red-800">Use at least 10 characters.</span> : 'At least 10 characters. A few words make a strong password.'}>
-          <Input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={10} maxLength={200} aria-invalid={short || undefined} />
+          <PasswordInput autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={10} maxLength={200} aria-invalid={short || undefined} />
         </Field>
         <Field label="Repeat password" hint={mismatch ? <span className="text-red-800">The passwords don't match.</span> : undefined}>
-          <Input type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required aria-invalid={mismatch || undefined} />
+          <PasswordInput autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required aria-invalid={mismatch || undefined} />
         </Field>
         <ErrorText error={error} />
         <Button type="submit" className="w-full" busy={busy} disabled={mismatch || short}>

@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { PasswordInput } from '@/components/ui/password-input';
 import { useAuth } from '../auth';
 import { api, type ServerInfo, type TestResult } from '../api';
 import { ErrorText, Notice, Panel, privilegeLabel } from './app';
@@ -157,7 +158,7 @@ export function ConnectionPanel({ server, autoTest, onReady }: { server: ServerI
             restarts.
           </Notice>
           <div className="flex gap-2">
-            <Input type="password" value={sudoPassword} onChange={(e) => setSudoPassword(e.target.value)} placeholder="sudo password" className="max-w-xs" autoComplete="off" />
+            <PasswordInput value={sudoPassword} onChange={(e) => setSudoPassword(e.target.value)} placeholder="sudo password" className="max-w-xs" autoComplete="off" />
             <Button type="submit" variant="default" busy={busy} disabled={!sudoPassword}>
               Use password
             </Button>

@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { PasswordInput } from '@/components/ui/password-input';
 import { api, type MeInfo } from '../api';
 import { useAuth } from '../auth';
 import { ErrorText, Field, Notice, PageHeader, Panel } from '../components/app';
@@ -66,10 +67,10 @@ export function ProfilePage() {
           }}
         >
           <Field label="Current password">
-            <Input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
+            <PasswordInput autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
           </Field>
           <Field label="New password" hint="At least 10 characters. Other devices are logged out.">
-            <Input type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required minLength={10} maxLength={200} />
+            <PasswordInput autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required minLength={10} maxLength={200} />
           </Field>
           <ErrorText error={password.error} />
           {password.isSuccess && <Notice tone="success">Password changed. Other devices were logged out.</Notice>}

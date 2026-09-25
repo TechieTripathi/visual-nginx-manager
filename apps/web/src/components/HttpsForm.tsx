@@ -3,6 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { PasswordInput } from '@/components/ui/password-input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Textarea } from '@/components/ui/textarea';
 import { api, type CertificateView, type ChangeInfo } from '../api';
@@ -177,7 +178,7 @@ export function HttpsForm({
             <Input type="file" accept=".pfx,.p12,application/x-pkcs12" aria-label="Choose .pfx file" required onChange={(e) => loadPfx(e.target.files?.[0])} />
           </Field>
           <Field label="Password of the .pfx file" hint="Used once to open the file; never stored.">
-            <Input type="password" value={pfxPassword} onChange={(e) => setPfxPassword(e.target.value)} autoComplete="off" />
+            <PasswordInput value={pfxPassword} onChange={(e) => setPfxPassword(e.target.value)} autoComplete="off" />
           </Field>
         </>
       )}

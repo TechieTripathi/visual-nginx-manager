@@ -3,6 +3,7 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { PasswordInput } from '@/components/ui/password-input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Textarea } from '@/components/ui/textarea';
 import { api, type ServerInfo } from '../api';
@@ -89,13 +90,13 @@ export function AddServerPage() {
                 <Input type="file" className="mt-2" onChange={(e) => loadKeyFile(e.target.files?.[0])} aria-label="Choose key file" />
               </Field>
               <Field label="Key passphrase (if the key has one)">
-                <Input type="password" value={form.passphrase} onChange={set('passphrase')} autoComplete="off" />
+                <PasswordInput value={form.passphrase} onChange={set('passphrase')} autoComplete="off" />
               </Field>
             </>
           ) : (
             <>
               <Field label="Password">
-                <Input type="password" value={form.password} onChange={set('password')} required autoComplete="off" />
+                <PasswordInput value={form.password} onChange={set('password')} required autoComplete="off" />
               </Field>
               <Notice tone="warning">Password login is less secure than an SSH key. Consider switching to a key.</Notice>
             </>
