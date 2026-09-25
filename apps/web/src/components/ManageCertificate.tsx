@@ -73,7 +73,6 @@ export function ManageCertificate({ serverId, websiteId, snapshotId, canWrite, c
   if (step === 'form' && selected !== 'keep') {
     return (
       <div className="space-y-4">
-        <TargetSummary />
         <HttpsForm
           serverId={serverId}
           websiteId={websiteId}

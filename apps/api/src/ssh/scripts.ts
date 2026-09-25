@@ -108,6 +108,15 @@ ls -1t | tail -n +$(($2 + 1)) | while IFS= read -r d; do rm -rf -- "$1/$d"; done
 case "$4" in http|https) ;; *) exit 2 ;; esac
 curl -sk -o /dev/null -w '%{http_code}' --max-time 5 --resolve "$1:$2:$3" "$4://$1:$2/" || true`,
 
+  /**
+   * $1 = server name (SNI), $2 = port, $3 = address: SHA-256 fingerprint of the certificate Nginx
+   * actually serves ("skip" without openssl, empty when no TLS answer).
+   */
+  servedCert: `command -v openssl >/dev/null 2>&1 || { echo skip; exit 0; }
+case "$2" in ''|*[!0-9]*) exit 2 ;; esac
+out=$(printf '' | timeout 8 openssl s_client -connect "$3:$2" -servername "$1" 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null)
+echo "\${out#*=}"`,
+
   /** Removes a file or symlink VNM created or is deleting (paths validated by the caller). */
   removeFiles: `set -e
 for p do rm -f -- "$p"; done`,

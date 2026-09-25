@@ -174,7 +174,15 @@ export interface ChangeInfo {
   /** What else the change affects, and how risky it is (computed by the planner). */
   impact?: Impact;
   risk?: Risk;
+  /** Certificate changes: current → new certificate (metadata only). */
+  certificate?: CertificateChangeInfo;
   createdAt: string;
+}
+
+export interface CertificateChangeInfo {
+  current: { path: string; subject?: string; issuer?: string; names: string[]; validTo?: string; source?: string; sharedWith: string[] }[];
+  next: { path: string; subject?: string; issuer?: string; names: string[]; validFrom?: string; validTo?: string; source: string };
+  serverBlocks: number;
 }
 
 export interface DnsCheck {

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, factsDiff, httpsAnalysis, impactOf, isValidDomain, planChange, semanticDiff, type Analysis, type ChangePlan, type ChangeRequest } from '@vnm/nginx';
-import { checkCustomCertificate, covers, expiryOf, type CertificateInfo } from './certs.js';
+import { CertificateRejected, checkCustomCertificate, covers, expiryOf, type CertificateInfo } from './certs.js';
 import { config } from './config.js';
 import { encrypt } from './crypto.js';
 import { createTwoFilesPatch } from 'diff';
@@ -158,6 +158,8 @@ export interface HttpsInput {
   email?: string;
   certificate?: string;
   privateKey?: string;
+  /** Optional CA / intermediate certificates, if not included with `certificate`. */
+  chain?: string;
   /** Base64 of the .pfx/.p12 file, and its password (never stored). */
   pfx?: string;
   pfxPassword?: string;
@@ -257,6 +259,8 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
   const certName = domains.includes(w.name) ? w.name : domains[0]!;
   let phases: Phase[];
   let summary: string;
+  /** The certificate the site will use, for the Current → New review (never key material). */
+  let next: { subject?: string; issuer?: string; names: string[]; validFrom?: string; validTo?: string; path: string; source: string };
 
   // A site that already has HTTPS gets its certificate replaced; ports and redirects stay as they are.
   const replacing = w.https;
@@ -273,7 +277,9 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
     replacing
       ? planChange(analysis, { kind: 'replace-certificate', websiteId: w.id, certificate, key })
       : planChange(analysis, { kind: 'enable-https-config', websiteId: w.id, certificate, key, redirect: input.redirect, acme: false });
+  let configPlan: ChangePlan | undefined;
   const configPhase = (plan: ChangePlan, extra: PlannedFile[] = [], mkdirs?: Phase['mkdirs']): Phase => {
+    configPlan = plan;
     const files = [...extra, ...plan.changes];
     warnings.push(...plan.warnings);
     return { title, files, expected: plan.expected, expectedFacts: plan.facts, baseHashes: baseHashes(files), ...(mkdirs ? { mkdirs } : {}) };
@@ -300,6 +306,7 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
     const live = `${config.letsencryptLive}/${certName}`;
     const planB = planChange(a1, { kind: 'enable-https-config', websiteId: w1.id, certificate: `${live}/fullchain.pem`, key: `${live}/privkey.pem`, redirect: input.redirect, acme: true });
     warnings.push(...planB.warnings);
+    configPlan = planB;
     const certbot = [
       'certonly', '--webroot', '-w', ACME_WEBROOT, '--cert-name', certName,
       ...domains.flatMap((d) => ['-d', d]),
@@ -314,6 +321,7 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
       { title: 'Certificate', certbot, mkdirs: [{ path: ACME_WEBROOT, mode: '0755' as const }] },
       { title: 'Enable HTTPS', files: planB.changes, expected: planB.expected, expectedFacts: planB.facts, baseHashes: baseHashes(planB.changes) },
     ];
+    next = { names: domains, path: `${live}/fullchain.pem`, source: "Let's Encrypt (issued during the change, valid 90 days, renewed automatically)" };
     summary = `Enable HTTPS for ${w.name} with Let's Encrypt (${domains.join(', ')})${redirectNote}`;
     if (!input.email) warnings.push('No email given: Let\'s Encrypt cannot warn you if renewal ever fails.');
   } else if (input.method === 'existing') {
@@ -325,11 +333,15 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
     if (!expiry || expiry.level === 'expired') throw new ChangeRefused('That certificate has expired.');
     const key = keyForCertificate(analysis, path);
     if (!key) throw new ChangeRefused('VNM cannot tell which private key belongs to that certificate (no other site uses it). Upload the certificate and key instead.');
+    // Coverage comes from the certificate's own names (SAN/CN), never from its file name.
     const missing = domains.filter((d) => !known.names.some((n) => covers(n, d)));
-    if (missing.length) warnings.push(`The certificate does not cover ${missing.join(', ')} (it is for ${known.names.join(', ')}). Browsers will show an error for those.`);
+    if (missing.length) {
+      throw new ChangeRefused(`That certificate does not cover ${missing.join(', ')} (it is for ${known.names.join(', ') || 'no names'}), so browsers would show a security error. Pick a certificate that covers every name of ${w.name}, or upload one.`);
+    }
     if (expiry.level !== 'valid') warnings.push(`The certificate expires in ${expiry.daysLeft} days.`);
     if (path.startsWith(config.letsencryptLive.replace(/\/+$/, '') + '/')) warnings.push('This is a Let\'s Encrypt certificate: certbot renews it only for the names it was issued for.');
-    phases = [configPhase(planFor(path, key))];
+    phases = [{ ...configPhase(planFor(path, key)), ...(known.fingerprint ? { servedCertificate: { fingerprint: known.fingerprint, domains } } : {}) }];
+    next = { subject: known.subject, issuer: known.issuer, names: known.names, validFrom: known.validFrom, validTo: known.validTo, path, source: 'Already on the server' };
     summary = `${title} for ${w.name}: use ${known.subject ?? path} (${known.issuer ?? 'unknown issuer'}, valid until ${known.validTo!.slice(0, 10)})${redirectNote}`;
   } else {
     let chain = input.certificate;
@@ -338,9 +350,10 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
       if (!input.pfx) throw new ChangeRefused('Choose the .pfx/.p12 file.');
       ({ chain, key: privateKey } = pfxToPem(input.pfx, input.pfxPassword ?? ''));
     }
-    if (!chain || !privateKey) throw new ChangeRefused('Paste both the certificate and the private key.');
+    if (!chain || !privateKey) throw new ChangeRefused('Choose both the certificate and the private key.');
+    if (input.method === 'custom' && input.chain?.trim()) chain = `${chain.trim()}\n${input.chain.trim()}\n`;
     const cert = checkCustomCertificate(chain, privateKey, domains);
-    if (cert.errors.length) throw new ChangeRefused(cert.errors.join(' '));
+    if (cert.errors.length) throw new CertificateRejected(cert.errors.join(' '), cert.details);
     warnings.push(...cert.warnings);
     // A new directory every time, so a replacement never overwrites files a site is using.
     const stamp = `${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}`;
@@ -350,12 +363,29 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
       // The key is kept encrypted in VNM's database and never returned by the API.
       { path: `${dir}/privkey.pem`, before: null, after: encrypt(cert.key), encrypted: true, nonConfig: true, mode: '0600' },
     ];
-    phases = [configPhase(planFor(`${dir}/fullchain.pem`, `${dir}/privkey.pem`), files, [{ path: dir, mode: '0700' }])];
+    phases = [{ ...configPhase(planFor(`${dir}/fullchain.pem`, `${dir}/privkey.pem`), files, [{ path: dir, mode: '0700' }]), servedCertificate: { fingerprint: cert.fingerprint, domains } }];
+    next = { subject: cert.subject, issuer: cert.issuer, names: cert.names, validFrom: cert.validFrom, validTo: cert.validTo, path: `${dir}/fullchain.pem`, source: input.method === 'pfx' ? 'Uploaded (.pfx)' : 'Uploaded' };
     summary = `${title} for ${w.name} with your certificate (${cert.issuer}, valid until ${cert.validTo.slice(0, 10)})${redirectNote}`;
   }
 
   const allFiles = phases.flatMap((p) => p.files ?? []);
+  // Current → New for the review (certificate spec §5): what the site uses now, what it will use, and what else is affected.
+  const inUse = httpsAnalysis(analysis, w.id);
+  const views = certificatesView(snap);
+  const current = inUse.certificates.map((path) => {
+    const v = views.find((c) => c.path === path);
+    return { path, subject: v?.subject, issuer: v?.issuer, names: v?.names ?? [], validTo: v?.validTo, source: v?.source?.label, sharedWith: (v?.websites ?? []).filter((x) => x.id !== w.id).map((x) => x.name) };
+  });
+  const certificate = {
+    current,
+    next,
+    serverBlocks: replacing ? inUse.blocks.filter((b) => b.tls).length : inUse.blocks.filter((b) => !b.tls && !b.redirectOnly).length,
+    ...(configPlan?.impact ? { impact: configPlan.impact } : {}),
+  };
   return Change.create({
+    certificate,
+    ...(configPlan?.impact ? { impact: configPlan.impact } : {}),
+    ...(configPlan?.risk ? { risk: configPlan.risk } : {}),
     serverId: server._id,
     snapshotId: snap._id,
     request: { kind: replacing ? 'replace-certificate' : 'enable-https', websiteId: w.id, method: input.method, ...(replacing ? {} : { redirect: input.redirect }) },

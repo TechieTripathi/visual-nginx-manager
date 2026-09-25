@@ -411,6 +411,7 @@ api.post(
         email: z.string().trim().max(254).optional(),
         certificate: z.string().max(100_000).optional(),
         privateKey: z.string().max(20_000).optional(),
+        chain: z.string().max(100_000).optional(),
         pfx: z.string().max(140_000).regex(/^[A-Za-z0-9+/=\s]*$/, 'The .pfx file must be sent as base64.').optional(),
         pfxPassword: z.string().max(1_000).optional(),
         certificatePath: z.string().max(4096).optional(),
@@ -461,6 +462,7 @@ function publicChange(c: InstanceType<typeof Change>) {
     kind: (c.request as { kind?: string } | undefined)?.kind,
     impact: c.impact ?? undefined,
     risk: c.risk ?? undefined,
+    certificate: c.certificate ?? undefined,
     createdAt: (c as unknown as { createdAt: Date }).createdAt,
   };
 }
@@ -583,7 +585,7 @@ api.get(
 export function errorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction) {
   if (err instanceof z.ZodError) return res.status(400).json({ error: err.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ') });
   if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
-  if (err instanceof ChangeRefused || err instanceof NotReady) return res.status(422).json({ error: err.message });
+  if (err instanceof ChangeRefused || err instanceof NotReady) return res.status(422).json({ error: err.message, ...('details' in err && Array.isArray(err.details) ? { details: err.details } : {}) });
   if (err instanceof HostKeyUnknown) return res.status(409).json({ error: 'Confirm the server host key first (Test connection).', hostKey: err.key });
   if (err instanceof HostKeyChanged) return res.status(409).json({ error: err.message, hostKey: err.key, expected: err.expected });
   if (err instanceof SshError) return res.status(502).json({ error: err.message });

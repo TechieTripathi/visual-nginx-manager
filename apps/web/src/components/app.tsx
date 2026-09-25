@@ -64,7 +64,22 @@ export function Notice({ tone = 'danger', title, children, className }: { tone?:
 
 export function ErrorText({ error }: { error: unknown }) {
   if (!error) return null;
-  return <Notice tone="danger">{error instanceof Error ? error.message : String(error)}</Notice>;
+  const details = (error as { body?: { details?: unknown } }).body?.details;
+  return (
+    <Notice tone="danger">
+      {error instanceof Error ? error.message : String(error)}
+      {Array.isArray(details) && details.length > 0 && (
+        <details className="mt-2 text-xs">
+          <summary className="cursor-pointer select-none">Show technical details</summary>
+          <ul className="mt-1 space-y-0.5 font-mono break-all">
+            {details.map((d) => (
+              <li key={String(d)}>{String(d)}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </Notice>
+  );
 }
 
 /** Always-open dialog; the parent mounts it to open and unmounts it (via onClose) to close. */

@@ -242,9 +242,9 @@ describe('pipeline: replace certificate / existing / .pfx', () => {
     return { cert: /ssl_certificate ([^;]+);/.exec(conf)![1]!, key: /ssl_certificate_key ([^;]+);/.exec(conf)![1]! };
   };
   /** api.lab.test with HTTPS from an uploaded certificate, rediscovered. */
-  const withHttps = async () => {
+  const withHttps = async (names = ['api.lab.test']) => {
     mkdirSync(sslDir, { recursive: true });
-    const d = await apply(await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...makeCert(['api.lab.test']), redirect: true }));
+    const d = await apply(await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...makeCert(names), redirect: true }));
     expect(d.status, d.error ?? '').toBe('applied');
     await discover();
     return certPaths();
@@ -282,10 +282,12 @@ describe('pipeline: replace certificate / existing / .pfx', () => {
   });
 
   it('uses a certificate already on the server, with the key taken from the configuration', async () => {
-    const old = await withHttps();
+    const old = await withHttps(['api.lab.test', 'app.lab.test', 'www.app.lab.test']);
+    // A certificate that doesn't cover the site is refused, whatever its file is called.
+    await expect(createHttpsChange(server as never, { websiteId: (await site('static.lab.test')).id, method: 'existing', certificatePath: old.cert, redirect: false })).rejects.toThrow(/does not cover static.lab.test/);
     const c = await createHttpsChange(server as never, { websiteId: (await site('app.lab.test')).id, method: 'existing', certificatePath: old.cert, redirect: false });
-    expect(c.warnings.join(' ')).toContain('does not cover app.lab.test');
     expect(c.files).toHaveLength(1); // only the config: nothing is uploaded
+    expect(c.certificate).toMatchObject({ current: [], next: { path: old.cert, names: ['api.lab.test', 'app.lab.test', 'www.app.lab.test'], source: 'Already on the server' } });
     const d = await apply(c);
     expect(d.status, d.error ?? '').toBe('applied');
     const app = readFileSync(siteFile('app.lab.test.conf'), 'utf8');
@@ -335,5 +337,26 @@ describe('pipeline: replace certificate / existing / .pfx', () => {
     await expect(createHttpsChange(server as never, { websiteId: id, method: 'custom', ...next, redirect: true })).rejects.toThrow(/managed by acme.sh.*Confirm/);
     const c = await createHttpsChange(server as never, { websiteId: id, method: 'custom', ...next, redirect: true, acknowledgeExternal: true });
     expect(c.request).toMatchObject({ kind: 'replace-certificate' });
+  });
+
+  it('rolls back with "NOT activated" when Nginx keeps serving the old certificate', async () => {
+    const old = await withHttps();
+    const conf = readFileSync(API(), 'utf8');
+    const c = await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...makeCert(['api.lab.test']), redirect: true });
+    expect(c.certificate).toMatchObject({ current: [{ path: old.cert, source: 'Uploaded with VNM' }], next: { source: 'Uploaded', names: ['api.lab.test'] }, serverBlocks: 1 });
+    writeFileSync(state('served-cert'), old.cert); // e.g. another block or a stale worker still presents it
+    const d = await apply(c);
+    expect(d.status).toBe('rolled-back');
+    expect(d.error).toMatch(/^New certificate was NOT activated: Nginx still serves a different certificate for api.lab.test.*previous certificate and configuration have been restored/);
+    expect(readFileSync(API(), 'utf8')).toBe(conf);
+    expect(existsSync(old.cert)).toBe(true);
+    expect((d.steps as { step: string; status: string }[]).find((x) => x.step.includes('certificate Nginx serves'))?.status).toBe('failed');
+  });
+
+  it('checks the served certificate after a successful replacement', async () => {
+    await withHttps();
+    const d = await apply(await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...makeCert(['api.lab.test']), redirect: true }));
+    expect(d.status, d.error ?? '').toBe('applied');
+    expect((d.steps as { step: string; status: string; detail: string }[]).find((x) => x.step.includes('certificate Nginx serves'))).toMatchObject({ status: 'ok', detail: 'api.lab.test: new certificate' });
   });
 });

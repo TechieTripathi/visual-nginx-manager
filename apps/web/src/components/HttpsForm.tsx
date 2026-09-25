@@ -76,6 +76,7 @@ export function HttpsForm({
   const [email, setEmail] = useState('');
   const [certificate, setCertificate] = useState('');
   const [privateKey, setPrivateKey] = useState('');
+  const [chain, setChain] = useState('');
   const [pfx, setPfx] = useState<{ name: string; data: string } | null>(null);
   const [pfxPassword, setPfxPassword] = useState('');
   const [certificatePath, setCertificatePath] = useState('');
@@ -106,7 +107,7 @@ export function HttpsForm({
             ? { ...common, certificatePath }
             : method === 'pfx'
               ? { ...common, pfx: pfx?.data ?? '', pfxPassword }
-              : { ...common, certificate, privateKey };
+              : { ...common, certificate, privateKey, ...(chain.trim() ? { chain } : {}) };
       setChange(await api.post<ChangeInfo>(`/servers/${serverId}/https`, body));
       // Don't keep secrets in the page once VNM has them.
       setPrivateKey('');
@@ -123,7 +124,7 @@ export function HttpsForm({
 
   return (
     <form onSubmit={preview} className="space-y-4">
-      {!fixedMethod && <TargetSummary />}
+      <TargetSummary />
       {!fixedMethod && <p className="text-sm text-muted-foreground">Names on the certificate: {domains.join(', ')}</p>}
       {replacing && current && !fixedMethod && (
         <p className="text-sm text-muted-foreground">
@@ -156,13 +157,17 @@ export function HttpsForm({
       )}
       {method === 'custom' && (
         <>
-          <Field label="Certificate (PEM)" hint="Your certificate first, then any intermediate / CA bundle certificates.">
-            <Textarea rows={6} value={certificate} onChange={(e) => setCertificate(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" required spellCheck={false} />
-            <Input type="file" className="mt-1.5" aria-label="Choose certificate file" onChange={(e) => load(setCertificate)(e.target.files?.[0])} />
+          <Field label="Certificate" hint="Your certificate (.crt / .pem). It may already include the intermediate certificates.">
+            <Input type="file" accept=".crt,.pem,.cer" aria-label="Choose certificate file" onChange={(e) => load(setCertificate)(e.target.files?.[0])} />
+            <Textarea rows={4} className="mt-1.5" value={certificate} onChange={(e) => setCertificate(e.target.value)} placeholder="…or paste -----BEGIN CERTIFICATE-----" required spellCheck={false} aria-label="Certificate (PEM)" />
           </Field>
-          <Field label="Private key (PEM)" hint="Stored on the server with mode 0600. VNM never shows it again or writes it to logs.">
-            <Textarea rows={5} value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} placeholder="-----BEGIN PRIVATE KEY-----" required spellCheck={false} autoComplete="off" />
-            <Input type="file" className="mt-1.5" aria-label="Choose key file" onChange={(e) => load(setPrivateKey)(e.target.files?.[0])} />
+          <Field label="Private key" hint="The key (.key / .pem). Stored on the server with mode 0600. VNM never shows it again or writes it to logs.">
+            <Input type="file" accept=".key,.pem" aria-label="Choose key file" onChange={(e) => load(setPrivateKey)(e.target.files?.[0])} />
+            <Textarea rows={4} className="mt-1.5" value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} placeholder="…or paste -----BEGIN PRIVATE KEY-----" required spellCheck={false} autoComplete="off" aria-label="Private key (PEM)" />
+          </Field>
+          <Field label="CA / chain (optional)" hint="The intermediate certificates (&quot;CA bundle&quot;) from your provider, if they are not in the certificate file.">
+            <Input type="file" accept=".crt,.pem,.cer,.ca-bundle" aria-label="Choose chain file" onChange={(e) => load(setChain)(e.target.files?.[0])} />
+            <Textarea rows={3} className="mt-1.5" value={chain} onChange={(e) => setChain(e.target.value)} placeholder="…or paste the intermediate certificates" spellCheck={false} aria-label="CA / chain (PEM)" />
           </Field>
         </>
       )}
@@ -183,19 +188,40 @@ export function HttpsForm({
           <RadioGroup value={certificatePath} onValueChange={setCertificatePath} className="gap-2 text-sm" aria-label="Certificate on the server">
             {usable.map((c) => {
               const missing = domains.filter((d) => !c.names.some((n) => covers(n, d)));
+              const wildcards = c.names.filter((n) => n.startsWith('*.'));
               return (
-                <label key={c.path} className="flex items-start gap-2.5 rounded-md border p-3 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-sidebar-accent">
-                  <RadioGroupItem value={c.path} className="mt-0.5" />
+                <label key={c.path} className="flex items-start gap-2.5 rounded-md border p-3 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-sidebar-accent has-[:disabled]:opacity-70">
+                  <RadioGroupItem value={c.path} className="mt-0.5" disabled={missing.length > 0} aria-label={c.subject ?? c.path} />
                   <span className="min-w-0 space-y-1">
                     <span className="flex flex-wrap items-center gap-2">
                       <strong>{c.subject ?? c.path}</strong>
                       <CertificateBadge cert={c} />
-                      {missing.length === 0 ? <Badge variant="success">Covers this site</Badge> : <Badge variant="danger">Does not cover {missing.join(', ')}</Badge>}
+                      {missing.length === 0 ? <Badge variant="success">Covers this site</Badge> : <Badge variant="danger">Does not cover this site</Badge>}
                     </span>
                     <span className="block text-muted-foreground">
                       {c.names.join(', ')} · {c.issuer ?? 'unknown issuer'}
                       {c.websites.length > 0 && ` · used by ${c.websites.map((w) => w.name).join(', ')}`}
                     </span>
+                    <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs" aria-label="Coverage">
+                      {domains.map((d) =>
+                        missing.includes(d) ? (
+                          <span key={d} className="text-red-800">✕ {d} not covered</span>
+                        ) : (
+                          <span key={d} className="text-emerald-800">✓ {d}</span>
+                        ),
+                      )}
+                    </span>
+                    {wildcards.length > 0 && (
+                      <span className="block text-xs text-muted-foreground">
+                        {wildcards
+                          .map((w) => {
+                            const base = w.slice(2);
+                            return `${w} covers names one level below ${base} (e.g. api.${base}), not deeper ones like a.b.${base}${c.names.includes(base) ? '' : `, and not ${base} itself`}`;
+                          })
+                          .join('; ')}
+                        .
+                      </span>
+                    )}
                     <span className="block font-mono text-xs break-all text-muted-foreground">{c.path}</span>
                   </span>
                 </label>
@@ -220,7 +246,7 @@ export function HttpsForm({
           {onBack ? 'Back' : 'Cancel'}
         </Button>
         <Button type="submit" variant="default" busy={busy} disabled={!canWrite || (method === 'existing' && !certificatePath) || (method === 'pfx' && !pfx)}>
-          {method === 'letsencrypt' ? 'Check and preview' : 'Check certificate and preview'}
+          {method === 'letsencrypt' ? 'Check and preview' : 'Validate certificate and preview'}
         </Button>
       </div>
     </form>

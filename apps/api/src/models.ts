@@ -92,6 +92,8 @@ const changeSchema = new Schema(
     restoreOf: { type: Schema.Types.ObjectId, ref: 'Change' },
     /** Text the operator must type to apply (server name for stop/restart, domain for delete). */
     confirmText: String,
+    /** Certificate changes: current → new certificate (metadata only), for the review. */
+    certificate: Schema.Types.Mixed,
     /** Multi-step changes (e.g. Let's Encrypt): file phases and a certbot phase, run in order. */
     phases: Schema.Types.Mixed,
     /** How many file phases were applied (for restoring a partially applied change). */
