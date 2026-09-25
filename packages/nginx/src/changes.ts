@@ -62,6 +62,11 @@ export function applyFileChanges(files: ConfigFileInput[], changes: FileChange[]
       const c = edits.get(f.realPath ?? f.path);
       return c ? { ...f, text: c.after } : f;
     });
+  // Removing only a link leaves its target file in place. If discovery never listed the target on its
+  // own (it was read through the link), it still exists with the same bytes.
+  for (const c of changes.filter((c) => c.delete && c.linkOnly && c.symlink && c.before !== null)) {
+    if (!out.some((f) => f.path === c.symlink!.target)) out.push({ path: c.symlink!.target, text: c.before! });
+  }
   for (const c of changes.filter((c) => c.before === null)) {
     if (c.linkOnly && c.symlink) out.push({ path: c.symlink.link, realPath: c.symlink.target, text: c.after });
     else {
