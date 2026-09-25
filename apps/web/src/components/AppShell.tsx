@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { FileTextIcon, GlobeIcon, HistoryIcon, LayoutDashboardIcon, PlugIcon, PlusIcon, ScrollTextIcon, ServerIcon, ShieldCheckIcon, type LucideIcon } from 'lucide-react';
+import { ChevronsUpDownIcon, FileTextIcon, GaugeIcon, GlobeIcon, HistoryIcon, KeyRoundIcon, LayoutDashboardIcon, ListChecksIcon, LogOutIcon, PlugIcon, PlusIcon, ScrollTextIcon, ServerCogIcon, ServerIcon, SettingsIcon, ShieldCheckIcon, UserIcon, UsersIcon, type LucideIcon } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useMatch, useSearchParams } from 'react-router';
 import { api, type ServerInfo, type SnapshotInfo } from '@/api';
@@ -23,6 +23,8 @@ import {
   SidebarTrigger,
   useSidebar,
 } from '@/components/ui/sidebar';
+import { useAuth } from '@/auth';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ServerAvatar } from './app';
 import { ServerSwitcher } from './ServerSwitcher';
 
@@ -35,6 +37,61 @@ const sections: { path: string; label: string; icon: LucideIcon }[] = [
   { path: '/history', label: 'History', icon: HistoryIcon },
   { path: '/connection', label: 'Connection', icon: PlugIcon },
 ];
+
+/** Administration (admins only; the API enforces it too). */
+const adminSections: { path: string; label: string; icon: LucideIcon }[] = [
+  { path: '/admin', label: 'Dashboard', icon: GaugeIcon },
+  { path: '/admin/users', label: 'Users', icon: UsersIcon },
+  { path: '/admin/servers', label: 'Servers', icon: ServerCogIcon },
+  { path: '/admin/roles', label: 'Roles & permissions', icon: KeyRoundIcon },
+  { path: '/admin/audit', label: 'Audit log', icon: ListChecksIcon },
+  { path: '/admin/settings', label: 'System settings', icon: SettingsIcon },
+];
+
+/** Who is logged in, with Profile and Log out. */
+function UserMenu() {
+  const { me, logout } = useAuth();
+  const { isMobile, setOpenMobile } = useSidebar();
+  if (!me) return null;
+  const initials = me.user.name.split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase();
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <SidebarMenuButton size="lg" className="data-[state=open]:bg-sidebar-accent" aria-label={`Account: ${me.user.name}`}>
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold" aria-hidden>
+                {initials}
+              </span>
+              <span className="grid min-w-0 flex-1 text-left leading-tight">
+                <span className="truncate text-sm font-medium">{me.user.name}</span>
+                <span className="truncate text-xs text-muted-foreground">{me.roleLabel}</span>
+              </span>
+              <ChevronsUpDownIcon className="ml-auto size-4" aria-hidden />
+            </SidebarMenuButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="min-w-56" align="start" side={isMobile ? 'bottom' : 'right'} sideOffset={4}>
+            <DropdownMenuLabel className="font-normal">
+              <div className="truncate text-sm font-medium">{me.user.name}</div>
+              <div className="truncate text-xs text-muted-foreground">{me.user.email}</div>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem asChild>
+              <Link to="/profile" onClick={() => setOpenMobile(false)}>
+                <UserIcon aria-hidden />
+                Profile
+              </Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void logout()}>
+              <LogOutIcon aria-hidden />
+              Log out
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  );
+}
 
 /** The id of the server the current page belongs to, if any. */
 function useCurrentServerId() {
@@ -65,6 +122,7 @@ function AppSidebar() {
   const id = useCurrentServerId();
   const snap = useSnapshot(id).data;
   const { setOpenMobile } = useSidebar();
+  const { can, isAdmin } = useAuth();
 
   return (
     <Sidebar collapsible="icon">
@@ -100,15 +158,28 @@ function AppSidebar() {
             <SidebarGroupContent>
               <SidebarMenu>
                 <NavItem to="/" end icon={ServerIcon} label="All servers" />
-                <NavItem to="/servers/new" icon={PlusIcon} label="Connect server" />
+                {can('servers.manage') && <NavItem to="/servers/new" icon={PlusIcon} label="Connect server" />}
+                <NavItem to="/profile" icon={UserIcon} label="Profile" />
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
+        {isAdmin && (
+          <SidebarGroup>
+            <SidebarGroupLabel>Administration</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {adminSections.map((s) => (
+                  <NavItem key={s.path} to={s.path} end={s.path === '/admin'} icon={s.icon} label={s.label} />
+                ))}
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
         )}
       </SidebarContent>
 
-      <SidebarFooter className="group-data-[collapsible=icon]:hidden">
-        <p className="px-2 text-xs text-muted-foreground">Every change is previewed before it is applied.</p>
+      <SidebarFooter>
+        <UserMenu />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>
@@ -126,7 +197,13 @@ function ContextBar() {
   const server = servers.data?.find((s) => s.id === id);
 
   const crumbs: { label: ReactNode; to?: string }[] = [];
-  if (!id) crumbs.push(pathname === '/servers/new' ? { label: 'Servers', to: '/' } : { label: 'Servers' });
+  const admin = adminSections.find((s) => (s.path === '/admin' ? pathname === '/admin' : pathname.startsWith(s.path)));
+  if (pathname.startsWith('/admin')) {
+    crumbs.push({ label: 'Administration', to: pathname === '/admin' ? undefined : '/admin' });
+    if (admin && admin.path !== '/admin') crumbs.push({ label: admin.label, to: /^\/admin\/users\/./.test(pathname) ? admin.path : undefined });
+    if (/^\/admin\/users\/./.test(pathname)) crumbs.push({ label: 'User' });
+  } else if (pathname === '/profile') crumbs.push({ label: 'Profile' });
+  else if (!id) crumbs.push(pathname === '/servers/new' ? { label: 'Servers', to: '/' } : { label: 'Servers' });
   if (pathname === '/servers/new') crumbs.push({ label: 'Connect server' });
   if (id) {
     const section = sections.find((s) => (s.path ? pathname.startsWith(`/servers/${id}${s.path}`) : pathname.replace(/\/$/, '') === `/servers/${id}`));

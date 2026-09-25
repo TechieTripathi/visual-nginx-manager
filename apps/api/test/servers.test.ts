@@ -10,6 +10,8 @@ vi.mock('../src/ssh/sessions.js', async () => (await import('./fakehost/fakehost
 const { createApp } = await import('../src/app.js');
 const { encrypt, setMasterKeyForTests } = await import('../src/crypto.js');
 const { Server } = await import('../src/models.js');
+const { loginAs } = await import('./session.js');
+let as: Awaited<ReturnType<typeof loginAs>>;
 
 let mongoUp = true;
 let http: HttpServer;
@@ -36,9 +38,10 @@ afterAll(async () => {
 beforeEach(async (t) => {
   if (!mongoUp) t.skip();
   await mongoose.connection.dropDatabase();
+  as = await loginAs('admin');
 });
 
-const patch = (id: string, body: unknown) => fetch(`${base}/servers/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', 'x-vnm-request': '1' }, body: JSON.stringify(body) });
+const patch = (id: string, body: unknown) => as.fetch(`${base}/servers/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json', 'x-vnm-request': '1' }, body: JSON.stringify(body) });
 
 async function trustedServer() {
   return Server.create({

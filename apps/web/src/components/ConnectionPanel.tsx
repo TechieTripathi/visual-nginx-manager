@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useAuth } from '../auth';
 import { api, type ServerInfo, type TestResult } from '../api';
 import { ErrorText, Notice, Panel, privilegeLabel } from './app';
 
@@ -19,6 +20,7 @@ function Line({ ok, label, children }: { ok: boolean | null; label: string; chil
 
 /** FR-103/104: test connection, confirm the host key, detect access level, enter a sudo password. */
 export function ConnectionPanel({ server, autoTest, onReady }: { server: ServerInfo; autoTest: boolean; onReady: (r: TestResult) => void }) {
+  const canManage = useAuth().can('servers.manage');
   const qc = useQueryClient();
   const [result, setResult] = useState<TestResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -117,9 +119,13 @@ export function ConnectionPanel({ server, autoTest, onReady }: { server: ServerI
             on it (or from your cloud console). Nothing else runs until you confirm.
             <div className="mt-2 font-mono text-xs break-all">{hk.fingerprint}</div>
           </Notice>
-          <Button variant="default" onClick={() => trust(false)} busy={busy}>
-            The fingerprint matches — trust it
-          </Button>
+          {canManage ? (
+            <Button variant="default" onClick={() => trust(false)} busy={busy}>
+              The fingerprint matches — trust it
+            </Button>
+          ) : (
+            <p className="text-sm text-muted-foreground">An administrator has to confirm the host key.</p>
+          )}
         </div>
       )}
 
@@ -133,13 +139,14 @@ export function ConnectionPanel({ server, autoTest, onReady }: { server: ServerI
               Now: {hk.fingerprint}
             </div>
           </Notice>
-          <p className="text-sm text-foreground">Only if you know why it changed: type the server name to trust the new key.</p>
-          <div className="flex gap-2">
+          {!canManage && <p className="text-sm text-muted-foreground">Tell an administrator: only they can trust a new key.</p>}
+          {canManage && <p className="text-sm text-foreground">Only if you know why it changed: type the server name to trust the new key.</p>}
+          {canManage && <div className="flex gap-2">
             <Input value={confirmName} onChange={(e) => setConfirmName(e.target.value)} placeholder={server.name} className="max-w-xs" />
             <Button variant="destructive" disabled={confirmName !== server.name} onClick={() => trust(true)} busy={busy}>
               Trust new key
             </Button>
-          </div>
+          </div>}
         </div>
       )}
 

@@ -16,6 +16,14 @@ export const config = {
   /** Where the API serves the built web UI from, in production. */
   webDist: process.env.VNM_WEB_DIST ?? new URL('../../web/dist', import.meta.url).pathname,
   commandTimeoutMs: 20_000,
+  /** A session ends after this long without use (VNM_SESSION_IDLE_HOURS, default 12)… */
+  sessionIdleMs: Number(process.env.VNM_SESSION_IDLE_HOURS ?? 12) * 3600_000,
+  /** …and at the latest this long after login (VNM_SESSION_MAX_DAYS, default 7). */
+  sessionMaxMs: Number(process.env.VNM_SESSION_MAX_DAYS ?? 7) * 86_400_000,
+  /** Secure cookie flag: "1"/"0" forces it; unset = only when the request came over HTTPS. */
+  cookieSecure: process.env.VNM_COOKIE_SECURE === undefined ? undefined : process.env.VNM_COOKIE_SECURE === '1',
+  /** Behind a reverse proxy (e.g. "1" or "loopback"): trust X-Forwarded-For/Proto for client IP and HTTPS. */
+  trustProxy: process.env.VNM_TRUST_PROXY,
   lockTtlMs: 10 * 60_000,
   /** Remote directory for backups (FR-1105). */
   backupRoot: '/var/lib/vnm/backups',

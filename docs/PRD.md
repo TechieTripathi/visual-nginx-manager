@@ -6,7 +6,7 @@
 |---|---|
 | Product | Visual Nginx Manager (working name; slug `vnm`) |
 | Document status | Baseline for development |
-| Version | 1.10 |
+| Version | 1.11 |
 | Date | 25 Sep 2026 |
 | Owner | Vishnu Tripathi (Product Owner) |
 | Delivery method | Agile / Scrum, 1-week sprints (Section 16) |
@@ -35,6 +35,7 @@
 | 1.8 | 25 Sep 2026 | Certificate management, step 2: plain-language validation errors with **technical details**, a separate **CA/chain** field, reuse of a server certificate **blocked** unless its names cover the site (per-name coverage, wildcard rules), a **Current → New** certificate review, and a post-reload **served-certificate check** (TLS + SNI fingerprint) that rolls back with "New certificate was NOT activated". |
 | 1.9 | 25 Sep 2026 | Certificate management, step 3 (Let's Encrypt): **pre-checks** (certbot, something on port 80, no duplicate port-80 blocks for a name, DNS, port-80 reachability from the VNM host as a warning), **plain-language certbot failures**, **replace an existing certificate with Let's Encrypt** (a server-level redirect moves into `location /` so challenges are reachable), **Renew now** (`certonly --webroot --force-renewal`, reload, served-certificate check), next renewal time and renewal set-up guidance. |
 | 1.10 | 25 Sep 2026 | Certificate management, step 4: uploaded certificates follow the **server's own storage convention** (e.g. `/etc/nginx/ssl`), VNM's layout recognised anywhere; an upload identical to a certificate already on the server **reuses it** instead of copying; **configurable alert thresholds** (default 30/14/7 days, was 30/14/3); the encrypted uploaded key is **removed from the change record** once written, cancelled, or after an unapplied preview expires (1 hour). |
+| 1.11 | 26 Sep 2026 | **Accounts, roles, server access, admin panel, audit log** (FR-1601–1606): open signup (first account = admin), scrypt passwords, cookie sessions with idle/absolute expiry, login throttling, permission-based roles, per-server assignments enforced on every API route (404 for unassigned servers), risk-based Apply permission, admin dashboard/users/servers/roles/audit/settings pages. |
 
 ---
 
@@ -72,7 +73,15 @@ Before the full plan in Section 16, we build a small **working MVP** that proves
 - **Certificates (FR-408/409, US-704):** every certificate the configuration uses, with names, issuer, validity, renewal method and site coverage. Expiry alerts at ≤ 30, ≤ 14 and ≤ 7 days by default (configurable, `VNM_CERT_ALERT_DAYS`). Private keys are never read.
 - **Logs (FR-1201–1203):** access and error logs per site, parsed with the configured `log_format`; server-side fixed-string search; previous rotated file; download (last 10 MB); live tail (at most 3 per server, 30 minutes each). Only files the configuration writes to can be opened.
 
-**Out (later, per Sections 10–16):** helper script, topology graph, app detection, file-walk mode, operator accounts (VNM binds to 127.0.0.1 only), Advanced Mode editing.
+- **Accounts, roles and server access (FR-1601–1606, new in 1.11):**
+  - **FR-1601 Accounts.** Open signup (name, email, password ≥ 10 characters); the first account becomes Admin, later ones User with no servers. Login with a generic error for wrong email or password, throttled after 10 failures per 15 minutes. Logout ends the session immediately. Passwords hashed with scrypt (node:crypto; a noted deviation from Argon2id, no native dependency).
+  - **FR-1602 Sessions.** Random 256-bit token in an HttpOnly, SameSite=Strict cookie (Secure over HTTPS); only its SHA-256 is stored. Idle expiry 12 h (sliding), absolute 7 days. Password change ends the user's other sessions; deactivation ends all.
+  - **FR-1603 Roles.** A role is a set of permissions (`servers.view`, `changes.low/medium/high`, `servers.all`, `servers.manage`, `users.manage`, `audit.view`). Admin: all. User: view + low/medium changes on assigned servers. New roles are one table entry. Users cannot change their own role, status or email; at least one active admin always remains.
+  - **FR-1604 Server access.** A User ↔ Server assignment (assigned at/by). Every server-scoped API request, and every change by id, verifies access; unassigned servers answer 404 exactly like missing ones (no enumeration). Removing access applies on the next request. Disabled servers refuse work for everyone.
+  - **FR-1605 Apply permission.** Applying a change needs the permission for its risk (Nginx stop = high, start/restart = medium, reload = low); checked at Apply. Previews say when an administrator has to apply.
+  - **FR-1606 Admin panel and audit.** Dashboard (users by role/status, signed in now, servers by last connection, recent sign-ups, recent activity), users (search, filter, role, (de)activate, delete with typed confirmation, server access), servers (access, disable, connection), roles & permissions (read-only matrix), audit log (filters, paging), system settings (read-only, with the environment variables). Audited: sign-up, login, failed login (email only), logout, password change, role/status/delete, access granted/removed, server add/edit/disable/remove, change applied and its outcome, with the user who did it. Changes record who previewed and who applied them.
+
+**Out (later, per Sections 10–16):** helper script, topology graph, app detection, file-walk mode, Advanced Mode editing.
 
 ## 0.3 Non-negotiable even in the MVP
 - Never reload Nginx when `nginx -t` fails.

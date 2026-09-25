@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCwIcon } from 'lucide-react';
-import { Outlet, useOutletContext, useParams } from 'react-router';
+import { Link, Outlet, useOutletContext, useParams } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { api, type ServerInfo, type SnapshotInfo, type TestResult } from '../api';
 import { EnvironmentBanner } from '../components/EnvironmentBanner';
 import { WorkTargetProvider } from '../components/WorkTarget';
-import { ErrorText, privilegeLabel, ServerAvatar } from '../components/app';
+import { EmptyState, ErrorText, privilegeLabel, ServerAvatar } from '../components/app';
 
 export interface ServerContext {
   id: string;
@@ -44,7 +44,17 @@ export function ServerLayout() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['snapshot', id] }),
   });
 
-  if (server.error) return <ErrorText error={server.error} />;
+  if (server.error) {
+    // 404 is also what the API answers for a server you have no access to (no probing of ids).
+    if ((server.error as { status?: number }).status === 404) {
+      return (
+        <EmptyState title="Server not found" action={<Button asChild variant="outline"><Link to="/">All servers</Link></Button>}>
+          It doesn't exist, or you don't have access to it. Ask an administrator if you need access.
+        </EmptyState>
+      );
+    }
+    return <ErrorText error={server.error} />;
+  }
   if (!server.data) return <p className="text-sm text-muted-foreground">Loading…</p>;
   const s = server.data;
   const snap = snapshot.data;

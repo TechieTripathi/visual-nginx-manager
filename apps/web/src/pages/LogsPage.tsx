@@ -6,12 +6,12 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { api, type LogSourceInfo, type ParsedLine } from '../api';
-import { EmptyState, ErrorText, PageHeader, Panel } from '../components/app';
+import { EmptyState, ErrorText, PageHeader, Panel, selectClass } from '../components/app';
 import { NotDiscovered } from './NotDiscovered';
 import { useServer } from './ServerLayout';
 
 const MAX_BUFFER = 2000;
-const selectCls = 'h-9 rounded-md border bg-background px-2 text-sm shadow-xs focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none';
+const selectCls = selectClass;
 
 function size(n: number | null) {
   if (n === null) return 'missing';

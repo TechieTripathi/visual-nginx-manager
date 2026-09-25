@@ -297,6 +297,11 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
         </label>
       )}
 
+      {change.status === 'previewed' && change.canApply === false && (
+        <Notice tone="info" title="An administrator has to apply this">
+          {change.applyBlockedReason} You can share this preview with an admin, or cancel it.
+        </Notice>
+      )}
       {change.status === 'previewed' && (
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={() => api.post(`/changes/${change.id}/cancel`).then(() => onClose?.())}>Cancel</Button>
@@ -304,8 +309,8 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
             variant={change.confirmText ? 'destructive' : 'default'}
             onClick={apply}
             busy={busy}
-            disabled={!canWrite || (!!change.confirmText && confirm !== change.confirmText)}
-            title={canWrite ? '' : 'Read-only connection'}
+            disabled={!canWrite || change.canApply === false || (!!change.confirmText && confirm !== change.confirmText)}
+            title={!canWrite ? 'Read-only connection' : change.canApply === false ? (change.applyBlockedReason ?? '') : ''}
           >
             {change.kind === 'service' ? change.summary : `Apply to ${target?.website?.name ?? target?.server.name ?? 'server'}`}
           </Button>

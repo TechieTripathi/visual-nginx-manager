@@ -33,7 +33,10 @@ export function HistoryTab({ serverId, canWrite }: { serverId: string; canWrite:
           <div key={c.id} className="rounded-md border">
             <div className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
               <span className="w-36 shrink-0 text-xs text-muted-foreground">{new Date(c.createdAt).toLocaleString()}</span>
-              <span className="min-w-0 flex-1 truncate">{c.summary}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {c.summary}
+                {(c.appliedBy ?? c.createdBy) && <span className="text-xs text-muted-foreground"> · by {(c.appliedBy ?? c.createdBy)!.name}</span>}
+              </span>
               <Badge variant={v.tone}>{v.label}</Badge>
               <Button variant="ghost" size="sm" onClick={() => setOpen(open === c.id ? null : c.id)} aria-expanded={open === c.id}>
                 {open === c.id ? 'Hide' : 'Details'}
