@@ -1,42 +1,47 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Link, Route, Routes } from 'react-router';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router';
+import { AppShell } from './components/AppShell';
 import './index.css';
 import { AddServerPage } from './pages/AddServerPage';
+import { ConfigFilesPage } from './pages/ConfigFilesPage';
+import { ConnectionPage } from './pages/ConnectionPage';
 import { FilePage } from './pages/FilePage';
+import { HistoryPage } from './pages/HistoryPage';
+import { ServerLayout } from './pages/ServerLayout';
 import { ServerPage } from './pages/ServerPage';
 import { ServersPage } from './pages/ServersPage';
 import { WebsitePage } from './pages/WebsitePage';
+import { WebsitesPage } from './pages/WebsitesPage';
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
 
+/** Old file links (/servers/:id/file?path=…) keep working. */
+function LegacyFile() {
+  const { search } = useLocation();
+  return <Navigate to={`../files/view${search}`} relative="path" replace />;
+}
+
 function App() {
   return (
-    <div className="min-h-screen">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl items-center gap-6 px-4 py-3">
-          <Link to="/" className="flex items-center gap-2 font-semibold text-slate-900">
-            <span className="rounded bg-emerald-700 px-1.5 py-0.5 font-mono text-xs text-white">VNM</span>
-            Visual Nginx Manager
-          </Link>
-          <nav className="text-sm">
-            <Link to="/" className="text-slate-600 hover:text-slate-900">
-              Servers
-            </Link>
-          </nav>
-        </div>
-      </header>
-      <main className="mx-auto max-w-6xl px-4 py-6">
-        <Routes>
-          <Route path="/" element={<ServersPage />} />
-          <Route path="/servers/new" element={<AddServerPage />} />
-          <Route path="/servers/:id" element={<ServerPage />} />
-          <Route path="/servers/:id/websites/:wid" element={<WebsitePage />} />
-          <Route path="/servers/:id/file" element={<FilePage />} />
-        </Routes>
-      </main>
-    </div>
+    <AppShell>
+      <Routes>
+        <Route path="/" element={<ServersPage />} />
+        <Route path="/servers/new" element={<AddServerPage />} />
+        <Route path="/servers/:id" element={<ServerLayout />}>
+          <Route index element={<ServerPage />} />
+          <Route path="websites" element={<WebsitesPage />} />
+          <Route path="websites/:wid" element={<WebsitePage />} />
+          <Route path="files" element={<ConfigFilesPage />} />
+          <Route path="files/view" element={<FilePage />} />
+          <Route path="file" element={<LegacyFile />} />
+          <Route path="history" element={<HistoryPage />} />
+          <Route path="connection" element={<ConnectionPage />} />
+        </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </AppShell>
   );
 }
 

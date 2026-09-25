@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { ChangeInfo } from '../api';
 import { ChangeFlow } from './ChangeFlow';
-import { Button, ErrorText, Modal } from './ui';
+import { Button, ErrorText, Modal, type Variant } from './ui';
 
 /**
  * A button that asks the API to plan a change (nothing happens on the server yet), then opens the
@@ -16,7 +16,7 @@ export function ActionButton({
 }: {
   label: ReactNode;
   title: string;
-  variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
+  variant?: Variant;
   canWrite: boolean;
   create: () => Promise<ChangeInfo>;
 }) {
