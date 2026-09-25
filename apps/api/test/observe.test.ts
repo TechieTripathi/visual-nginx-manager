@@ -20,6 +20,8 @@ const { config } = await import('../src/config.js');
 const { encrypt, setMasterKeyForTests } = await import('../src/crypto.js');
 const { Change, Server } = await import('../src/models.js');
 const { createChange, runDiscovery } = await import('../src/services.js');
+const { loginAs } = await import('./session.js');
+let as: Awaited<ReturnType<typeof loginAs>>;
 
 let mongoUp = true;
 let http: HttpServer;
@@ -86,9 +88,10 @@ beforeEach(async (t) => {
   config.backupRoot = join(fake.root, 'backups');
   await mongoose.connection.dropDatabase();
   server = await Server.create({ name: 'fake', host: '127.0.0.1', username: 'root', authType: 'password', secret: encrypt('x') });
+  as = await loginAs('admin');
 });
 
-const get = (path: string) => fetch(`${base}/servers/${server._id}${path}`);
+const get = (path: string) => as.fetch(`${base}/servers/${server._id}${path}`);
 const q = encodeURIComponent;
 
 describe('certificates', () => {
@@ -166,7 +169,7 @@ describe('logs', () => {
     addSecureSite();
     await runDiscovery(server as never);
     const ctrl = new AbortController();
-    const r = await fetch(`${base}/servers/${server._id}/logs/stream?path=${q(accessLog())}`, { signal: ctrl.signal });
+    const r = await as.fetch(`${base}/servers/${server._id}/logs/stream?path=${q(accessLog())}`, { signal: ctrl.signal });
     const reader = r.body!.getReader();
     const events: string[] = [];
     const readUntil = async (pred: () => boolean) => {
@@ -203,7 +206,7 @@ describe('environment (FR-404)', () => {
     expect(snap.environment).toMatchObject({ manager: 'panel', name: 'cPanel', canModify: false });
     expect(snap.canWrite).toBe(false);
     await expect(createChange(server as never, { kind: 'set-proxy-target', routeId, target: { scheme: 'http', host: '127.0.0.1', port: 4001 } })).rejects.toThrow(/managed by cPanel/);
-    const apply = await fetch(`${base}/changes/${previewed._id}/apply`, { method: 'POST', headers: { 'x-vnm-request': '1', 'content-type': 'application/json' }, body: '{}' });
+    const apply = await as.fetch(`${base}/changes/${previewed._id}/apply`, { method: 'POST', headers: { 'x-vnm-request': '1', 'content-type': 'application/json' }, body: '{}' });
     expect(apply.status).toBe(409);
     expect((await Change.findById(previewed._id))!.status).toBe('previewed');
   });

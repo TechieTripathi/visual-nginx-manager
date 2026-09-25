@@ -22,14 +22,48 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   });
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
+  // A session that ended (logout elsewhere, expiry, deactivation): tell the app to show the login page.
+  if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('vnm:unauthenticated'));
   if (!res.ok) throw new ApiError(data.error ?? `Request failed (${res.status})`, res.status, data);
   return data as T;
+}
+
+export type Permission = 'servers.view' | 'changes.low' | 'changes.medium' | 'changes.high' | 'servers.all' | 'servers.manage' | 'users.manage' | 'audit.view';
+
+export interface UserInfo {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  status: 'active' | 'disabled';
+  lastLoginAt?: string;
+  createdAt?: string;
+}
+
+/** GET /auth/me */
+export interface MeInfo {
+  user: UserInfo;
+  roleLabel: string;
+  permissions: Permission[];
+  allServers: boolean;
+  serverCount: number;
+}
+
+export interface AuditEntry {
+  id: string;
+  at: string;
+  action: string;
+  summary: string;
+  actor: { name: string; email: string } | null;
+  server: { id: string; name: string } | null;
+  ip?: string;
 }
 
 export const api = {
   get: <T>(p: string) => request<T>('GET', p),
   post: <T>(p: string, b: unknown = {}) => request<T>('POST', p, b),
   patch: <T>(p: string, b: unknown) => request<T>('PATCH', p, b),
+  put: <T>(p: string, b: unknown) => request<T>('PUT', p, b),
   del: (p: string) => request<void>('DELETE', p),
 };
 
@@ -47,6 +81,7 @@ export interface ServerInfo {
   privilege: Privilege;
   lastConnectedAt?: string;
   sudoPasswordSet?: boolean;
+  disabled?: boolean;
 }
 
 export interface TestResult {
@@ -180,6 +215,11 @@ export interface ChangeInfo {
   risk?: Risk;
   /** Certificate changes: current → new certificate (metadata only). */
   certificate?: CertificateChangeInfo;
+  createdBy?: { name: string; email: string };
+  appliedBy?: { name: string; email: string };
+  /** Whether your role may apply it (the API checks again). */
+  canApply?: boolean;
+  applyBlockedReason?: string;
   createdAt: string;
 }
 

@@ -103,11 +103,14 @@ export function Modal({ title, description, onClose, children, wide }: { title: 
 /** Label, control and hint. The label wraps the control, so clicking it focuses the control. */
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
-    <label className="block space-y-1.5">
-      <span className="text-sm leading-none font-medium">{label}</span>
-      <div>{children}</div>
+    // The hint sits outside the <label>, so a control's accessible name is just the label.
+    <div className="space-y-1.5">
+      <label className="block space-y-1.5">
+        <span className="text-sm leading-none font-medium">{label}</span>
+        <div>{children}</div>
+      </label>
       {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
-    </label>
+    </div>
   );
 }
 
@@ -127,6 +130,9 @@ export function ServerAvatar({ id, name, className }: { id: string; name: string
     </span>
   );
 }
+
+/** Native <select> styled like the inputs (filters, compact choices). */
+export const selectClass = 'h-9 rounded-md border bg-background px-2 text-sm shadow-xs focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none';
 
 export const levelTone = { managed: 'success', partial: 'warning', readonly: 'muted' } as const;
 export const levelLabel = { managed: 'Managed', partial: 'Partially managed', readonly: 'Read-only' } as const;

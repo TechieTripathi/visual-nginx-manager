@@ -4,10 +4,13 @@ import { Link } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { api, type ServerInfo } from '../api';
+import { useAuth } from '../auth';
 import { EmptyState, ErrorText, PageHeader, privilegeLabel } from '../components/app';
 
 export function ServersPage() {
   const servers = useQuery({ queryKey: ['servers'], queryFn: () => api.get<ServerInfo[]>('/servers') });
+  const { can, me } = useAuth();
+  const canAdd = can('servers.manage');
   const connect = (
     <Button asChild>
       <Link to="/servers/new">
@@ -19,14 +22,21 @@ export function ServersPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Servers" description="Linux servers VNM connects to over SSH." actions={servers.data?.length ? connect : undefined} />
+      <PageHeader
+        title="Servers"
+        description={me?.allServers ? 'Linux servers VNM connects to over SSH.' : 'The servers an administrator has given you access to.'}
+        actions={servers.data?.length && canAdd ? connect : undefined}
+      />
       <ErrorText error={servers.error} />
       {servers.isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
-      {servers.data?.length === 0 && (
-        <EmptyState title="Connect your first server" action={connect}>
-          VNM connects over SSH and only reads until you choose to change something. Every change is previewed first.
-        </EmptyState>
-      )}
+      {servers.data?.length === 0 &&
+        (canAdd ? (
+          <EmptyState title="Connect your first server" action={connect}>
+            VNM connects over SSH and only reads until you choose to change something. Every change is previewed first.
+          </EmptyState>
+        ) : (
+          <EmptyState title="No servers yet">You don't have access to any server yet. An administrator can give you access under Administration → Users.</EmptyState>
+        ))}
       <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {servers.data?.map((s) => (
           <li key={s.id}>
@@ -52,6 +62,7 @@ export function ServersPage() {
                   <Badge variant="warning">Setup not finished</Badge>
                 )}
                 <Badge>{s.authType === 'key' ? 'SSH key' : 'Password'}</Badge>
+                {s.disabled && <Badge variant="danger">Disabled</Badge>}
               </div>
             </Link>
           </li>

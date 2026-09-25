@@ -18,6 +18,8 @@ const serverSchema = new Schema(
     },
     privilege: { type: String, enum: ['unknown', 'root', 'sudo', 'sudo-password', 'none'], default: 'unknown' },
     lastConnectedAt: Date,
+    /** Disabled by an admin: nobody can connect or change it until it is enabled again. */
+    disabled: { type: Boolean, default: false },
   },
   { timestamps: true },
 );
@@ -98,6 +100,9 @@ const changeSchema = new Schema(
     phases: Schema.Types.Mixed,
     /** How many file phases were applied (for restoring a partially applied change). */
     appliedPhases: Number,
+    /** Who previewed and who applied it (audit, History). */
+    createdBy: { id: Schema.Types.ObjectId, name: String, email: String },
+    appliedBy: { id: Schema.Types.ObjectId, name: String, email: String },
   },
   { timestamps: true, minimize: false },
 );
@@ -107,6 +112,67 @@ const lockSchema = new Schema({
   changeId: Schema.Types.ObjectId,
   expiresAt: Date,
 });
+
+/* ---------- accounts, access, audit ---------- */
+
+const userSchema = new Schema(
+  {
+    email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    name: { type: String, required: true, trim: true },
+    /** scrypt hash (auth.ts#hashPassword); never returned by the API. */
+    passwordHash: { type: String, required: true },
+    /** A key of access.ts#ROLES. */
+    role: { type: String, required: true, default: 'user' },
+    status: { type: String, enum: ['active', 'disabled'], default: 'active' },
+    lastLoginAt: Date,
+  },
+  { timestamps: true },
+);
+
+const sessionSchema = new Schema(
+  {
+    /** SHA-256 of the cookie token: a database leak does not reveal usable sessions. */
+    tokenHash: { type: String, required: true, unique: true },
+    userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    /** Sliding idle expiry; MongoDB removes expired sessions (TTL index). */
+    expiresAt: { type: Date, required: true, index: { expires: 0 } },
+    /** Absolute limit, however active the session is. */
+    maxUntil: { type: Date, required: true },
+    userAgent: String,
+    ip: String,
+  },
+  { timestamps: true },
+);
+
+/** User ↔ Server assignment (admins see every server without one). */
+const userServerSchema = new Schema({
+  userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  serverId: { type: Schema.Types.ObjectId, ref: 'Server', required: true, index: true },
+  assignedAt: { type: Date, default: () => new Date() },
+  assignedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+});
+userServerSchema.index({ userId: 1, serverId: 1 }, { unique: true });
+
+const auditSchema = new Schema({
+  at: { type: Date, default: () => new Date(), index: true },
+  /** Who did it (a copy of name/email, so the record survives the user being deleted). */
+  actor: { id: Schema.Types.ObjectId, name: String, email: String },
+  /** e.g. "auth.login", "user.role", "server.access", "change.apply". */
+  action: { type: String, required: true, index: true },
+  serverId: { type: Schema.Types.ObjectId, index: true },
+  serverName: String,
+  /** Human-readable summary, e.g. "Changed role of jane@example.com: user → admin". */
+  summary: String,
+  /** Structured details (never secrets). */
+  details: Schema.Types.Mixed,
+  ip: String,
+});
+
+export const User = mongoose.model('User', userSchema);
+export const Session = mongoose.model('Session', sessionSchema);
+export const UserServer = mongoose.model('UserServer', userServerSchema);
+export const Audit = mongoose.model('Audit', auditSchema);
+export type UserDoc = InferSchemaType<typeof userSchema> & { _id: mongoose.Types.ObjectId };
 
 export const Server = mongoose.model('Server', serverSchema);
 export const Snapshot = mongoose.model('Snapshot', snapshotSchema);
@@ -129,5 +195,19 @@ export function publicServer(s: ServerDoc) {
     hostKey: s.hostKey?.fingerprint ? { algorithm: s.hostKey.algorithm, fingerprint: s.hostKey.fingerprint, trustedAt: s.hostKey.trustedAt } : null,
     privilege: s.privilege,
     lastConnectedAt: s.lastConnectedAt,
+    disabled: !!s.disabled,
+  };
+}
+
+/** Public view of a user: never includes the password hash. */
+export function publicUser(u: UserDoc) {
+  return {
+    id: String(u._id),
+    email: u.email,
+    name: u.name,
+    role: u.role,
+    status: u.status,
+    lastLoginAt: u.lastLoginAt,
+    createdAt: (u as unknown as { createdAt?: Date }).createdAt,
   };
 }

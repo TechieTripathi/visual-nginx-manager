@@ -20,7 +20,7 @@ async function main() {
   setInterval(sweep, 15 * 60_000).unref();
 
   if (!['127.0.0.1', 'localhost', '::1'].includes(config.host)) {
-    log.warn('VNM is listening on a non-local address. It has no login yet: put it behind an authenticating reverse proxy with TLS.', { host: config.host });
+    log.warn('VNM is listening on a non-local address. Serve it over HTTPS (e.g. a reverse proxy with VNM_TRUST_PROXY and VNM_ALLOWED_HOSTS), or passwords and session cookies travel in clear text.', { host: config.host });
   }
   createApp().listen(config.port, config.host, () => log.info(`VNM API on http://${config.host}:${config.port}`));
 }

@@ -3,7 +3,10 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod';
 import { encrypt } from './crypto.js';
 import { log, registerSecret } from './log.js';
-import { Change, Lock, publicServer, Server, Snapshot, type ServerDoc } from './models.js';
+import { Change, Lock, publicServer, Server, Snapshot, UserServer, type ServerDoc, type UserDoc } from './models.js';
+import { can, Forbidden, NotFound, permissionForRisk, requirePermission, serverForUser, type Permission } from './access.js';
+import { audit } from './audit.js';
+import { visibleServers } from './auth.js';
 import { config } from './config.js';
 import { changeEvents, purgeSecrets, runChange } from './pipeline.js';
 import { allowedLog, certificatesView, downloadLog, DOWNLOAD_BYTES, logSources, MAX_LINES, readLog, statLogs } from './observe.js';
@@ -53,12 +56,15 @@ const serverUpdate = z.object({
   password: z.string().max(1024).optional(),
 });
 
-async function loadServer(id: string): Promise<ServerDoc> {
-  if (!/^[a-f0-9]{24}$/.test(id)) throw new HttpError(404, 'Server not found');
-  const s = (await Server.findById(id)) as ServerDoc | null;
-  if (!s) throw new HttpError(404, 'Server not found');
-  return s;
+/**
+ * The server a request is about, if the logged-in user may open it (404 otherwise, also for servers
+ * that exist but aren't assigned). Every server-scoped route goes through this.
+ */
+async function loadServer(req: Request, id = String(req.params.id), opts: { allowDisabled?: boolean } = {}): Promise<ServerDoc> {
+  return serverForUser(req.user!, id, opts);
 }
+
+const userOf = (req: Request): UserDoc => req.user!;
 
 function credentials(body: z.infer<typeof serverInput> | z.infer<typeof serverUpdate>) {
   if (body.authType === 'key') {
@@ -78,18 +84,19 @@ function credentials(body: z.infer<typeof serverInput> | z.infer<typeof serverUp
 
 api.get(
   '/servers',
-  h(async (_req, res) => {
-    const servers = (await Server.find().sort({ createdAt: 1 })) as ServerDoc[];
-    res.json(servers.map(publicServer));
+  h(async (req, res) => {
+    res.json((await visibleServers(userOf(req))).map(publicServer));
   }),
 );
 
 api.post(
   '/servers',
   h(async (req, res) => {
+    requirePermission(userOf(req), 'servers.manage', 'add servers');
     const body = serverInput.parse(req.body);
     const creds = credentials(body);
     const s = await Server.create({ name: body.name, host: body.host, port: body.port, username: body.username, authType: body.authType, ...creds });
+    await audit('server.create', `Added server ${body.name} (${body.username}@${body.host}:${body.port})`, { req, server: s });
     res.status(201).json(publicServer(s as ServerDoc));
   }),
 );
@@ -97,7 +104,7 @@ api.post(
 api.get(
   '/servers/:id',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     res.json({ ...publicServer(s), sudoPasswordSet: hasSudoPassword(String(s._id)) });
   }),
 );
@@ -105,7 +112,8 @@ api.get(
 api.patch(
   '/servers/:id',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    requirePermission(userOf(req), 'servers.manage', 'edit servers');
+    const s = await loadServer(req, undefined, { allowDisabled: true });
     const body = serverUpdate.parse(req.body);
     const update: Record<string, unknown> = {};
     for (const k of ['name', 'host', 'port', 'username'] as const) if (body[k] !== undefined) update[k] = body[k];
@@ -117,6 +125,7 @@ api.patch(
     if (body.authType && (body.privateKey || body.password)) Object.assign(update, { authType: body.authType, ...credentials(body) });
     await Server.updateOne({ _id: s._id }, update);
     forgetServer(String(s._id));
+    await audit('server.edit', `Edited server ${s.name}: ${Object.keys(update).filter((k) => !['secret', 'passphrase'].includes(k)).join(', ') || 'credentials'}${update.secret ? ' (credentials replaced)' : ''}`, { req, server: s });
     res.json(publicServer((await Server.findById(s._id)) as ServerDoc));
   }),
 );
@@ -124,10 +133,12 @@ api.patch(
 api.delete(
   '/servers/:id',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    requirePermission(userOf(req), 'servers.manage', 'remove servers');
+    const s = await loadServer(req, undefined, { allowDisabled: true });
     forgetServer(String(s._id));
-    await Promise.all([Snapshot.deleteMany({ serverId: s._id }), Change.deleteMany({ serverId: s._id }), Lock.deleteMany({ serverId: s._id })]);
+    await Promise.all([Snapshot.deleteMany({ serverId: s._id }), Change.deleteMany({ serverId: s._id }), Lock.deleteMany({ serverId: s._id }), UserServer.deleteMany({ serverId: s._id })]);
     await Server.deleteOne({ _id: s._id });
+    await audit('server.delete', `Removed server ${s.name} (${s.host})`, { req, server: s });
     res.status(204).end();
   }),
 );
@@ -136,7 +147,7 @@ api.delete(
 api.post(
   '/servers/:id/test',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     const result: Record<string, unknown> = {};
     const tcp = await checkTcp(s.host, s.port ?? 22);
     result.reachable = tcp ? { ok: false, message: tcp } : { ok: true, message: `${s.host}:${s.port} is reachable` };
@@ -162,7 +173,8 @@ api.post(
 api.post(
   '/servers/:id/trust',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    requirePermission(userOf(req), 'servers.manage', 'confirm server host keys');
+    const s = await loadServer(req);
     const { fingerprint, replace } = z.object({ fingerprint: z.string().startsWith('SHA256:'), replace: z.boolean().optional() }).parse(req.body);
     if (s.hostKey?.fingerprint && !replace) throw new HttpError(409, 'A host key is already trusted for this server.');
 
@@ -188,7 +200,8 @@ api.post(
 api.post(
   '/servers/:id/sudo-password',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    requirePermission(userOf(req), 'changes.medium', 'give VNM the sudo password');
+    const s = await loadServer(req);
     // sudo reads only one line: a newline would leave the rest on the command's stdin.
     const { password } = z.object({ password: z.string().min(1).max(1024).regex(/^[^\r\n\0]*$/, 'must be a single line') }).parse(req.body);
     registerSecret(password);
@@ -202,7 +215,7 @@ api.post(
 api.post(
   '/servers/:id/discover',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     const snap = await runDiscovery(s);
     res.status(201).json({ id: String(snap._id), finishedAt: snap.finishedAt });
   }),
@@ -211,7 +224,7 @@ api.post(
 api.get(
   '/servers/:id/snapshot',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     const snap = await latestSnapshot(s._id);
     if (!snap) return res.json(null);
     const session = await getSession(s).catch(() => null);
@@ -243,14 +256,14 @@ api.get(
 api.get(
   '/servers/:id/certificates',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     const snap = await latestSnapshot(s._id);
     res.json({ certificates: snap ? certificatesView(snap) : [], discoveredAt: snap?.finishedAt ?? null });
   }),
 );
 
 async function logContext(req: Request) {
-  const s = await loadServer(String(req.params.id));
+  const s = await loadServer(req);
   const snap = await latestSnapshot(s._id);
   if (!snap) throw new HttpError(409, 'Run discovery first.');
   const session = await getSession(s);
@@ -359,7 +372,7 @@ api.get(
 api.get(
   '/servers/:id/file',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     const path = z.string().min(1).parse(req.query.path);
     const snap = await latestSnapshot(s._id);
     const f = snap?.files.find((x) => x.path === path);
@@ -372,7 +385,7 @@ api.get(
 api.get(
   '/servers/:id/dns',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     const domain = z.string().trim().min(1).max(253).parse(req.query.domain);
     res.json(await domainCheck(s, domain));
   }),
@@ -382,9 +395,9 @@ api.get(
 api.post(
   '/servers/:id/service',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     const { action } = z.object({ action: z.enum(['reload', 'restart', 'start', 'stop']) }).parse(req.body);
-    res.status(201).json(publicChange(await createServiceChange(s, action)));
+    res.status(201).json(await created(req, await createServiceChange(s, action)));
   }),
 );
 
@@ -392,9 +405,9 @@ api.post(
 api.post(
   '/servers/:id/certificates/renew',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     const { path } = z.object({ path: z.string().min(1).max(4096) }).parse(req.body);
-    res.status(201).json(publicChange(await createRenewChange(s, path)));
+    res.status(201).json(await created(req, await createRenewChange(s, path)));
   }),
 );
 
@@ -402,7 +415,7 @@ api.post(
 api.get(
   '/servers/:id/websites/:wid/https',
   h(async (req, res) => {
-    res.json(await websiteHttps(await loadServer(String(req.params.id)), String(req.params.wid)));
+    res.json(await websiteHttps(await loadServer(req), String(req.params.wid)));
   }),
 );
 
@@ -414,7 +427,7 @@ api.get(
 api.post(
   '/servers/:id/https',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     // Register secrets first, so they are redacted even from validation errors.
     for (const k of ['privateKey', 'pfx', 'pfxPassword']) registerSecret(typeof req.body?.[k] === 'string' ? req.body[k] : undefined);
     const body = z
@@ -433,7 +446,7 @@ api.post(
       })
       .parse(req.body);
     const c = await createHttpsChange(s, { ...body, ...(body.email ? { email: body.email } : { email: undefined }) });
-    res.status(201).json(publicChange(c));
+    res.status(201).json(await created(req, c));
   }),
 );
 
@@ -454,8 +467,34 @@ const changeRequest = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('delete-website'), websiteId: z.string().max(100) }),
 ]);
 
-function publicChange(c: InstanceType<typeof Change>) {
+type ChangeDoc = InstanceType<typeof Change>;
+
+/** Permission needed to apply a change: from its risk; Nginx stop/start by action (FR-1302). */
+export function permissionFor(c: ChangeDoc): Permission {
+  const r = c.request as { kind?: string; action?: string } | undefined;
+  if (r?.kind === 'service') return r.action === 'stop' ? 'changes.high' : r.action === 'reload' ? 'changes.low' : 'changes.medium';
+  return permissionForRisk((c.risk as { level?: 'low' | 'medium' | 'high' } | undefined)?.level);
+}
+
+/** A freshly previewed change: remember who made it, audit-free (nothing happened on the server yet). */
+async function created(req: Request, c: ChangeDoc) {
+  const u = userOf(req);
+  if (!can(u, 'changes.low')) {
+    await Change.deleteOne({ _id: c._id }); // a role without change permissions leaves no preview behind
+    requirePermission(u, 'changes.low', 'prepare changes');
+  }
+  await Change.updateOne({ _id: c._id }, { createdBy: { id: u._id, name: u.name, email: u.email } });
+  c.set('createdBy', { id: u._id, name: u.name, email: u.email });
+  return publicChange(c, u);
+}
+
+function publicChange(c: ChangeDoc, viewer?: UserDoc) {
+  const needs = permissionFor(c);
   return {
+    createdBy: c.createdBy?.name ? { name: c.createdBy.name, email: c.createdBy.email } : undefined,
+    appliedBy: c.appliedBy?.name ? { name: c.appliedBy.name, email: c.appliedBy.email } : undefined,
+    /** Whether the viewer's role may apply it, and why not (the API checks again on Apply). */
+    ...(viewer ? { canApply: can(viewer, needs), ...(can(viewer, needs) ? {} : { applyBlockedReason: `Applying ${needs === 'changes.high' ? 'high-risk' : needs === 'changes.medium' ? 'medium-risk' : 'low-risk'} changes needs an administrator.` }) } : {}),
     id: String(c._id),
     serverId: String(c.serverId),
     summary: c.summary,
@@ -483,35 +522,42 @@ function publicChange(c: InstanceType<typeof Change>) {
 api.post(
   '/servers/:id/changes',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     const request = changeRequest.parse(req.body);
     const c = await createChange(s, request as never);
-    res.status(201).json(publicChange(c));
+    res.status(201).json(await created(req, c));
   }),
 );
 
 api.get(
   '/servers/:id/changes',
   h(async (req, res) => {
-    const s = await loadServer(String(req.params.id));
+    const s = await loadServer(req);
     const list = await Change.find({ serverId: s._id, status: { $ne: 'previewed' } }).sort({ createdAt: -1 }).limit(100);
-    res.json(list.map(publicChange));
+    res.json(list.map((c) => publicChange(c, userOf(req))));
   }),
 );
 
-async function loadChange(id: string) {
+/** A change, if the logged-in user may open its server (404 otherwise, like a missing change). */
+async function loadChange(req: Request, id = String(req.params.id)) {
   if (!/^[a-f0-9]{24}$/.test(id)) throw new HttpError(404, 'Change not found');
   const c = await Change.findById(id);
   if (!c) throw new HttpError(404, 'Change not found');
+  try {
+    await serverForUser(userOf(req), String(c.serverId), { allowDisabled: true });
+  } catch (e) {
+    if (e instanceof NotFound) throw new HttpError(404, 'Change not found');
+    throw e;
+  }
   return c;
 }
 
-api.get('/changes/:id', h(async (req, res) => res.json(publicChange(await loadChange(String(req.params.id))))));
+api.get('/changes/:id', h(async (req, res) => res.json(publicChange(await loadChange(req), userOf(req)))));
 
 api.post(
   '/changes/:id/apply',
   h(async (req, res) => {
-    const c = await loadChange(String(req.params.id));
+    const c = await loadChange(req);
     if (c.status !== 'previewed') throw new HttpError(409, `This change is already ${c.status}.`);
     // Re-check at apply time: the environment may have been detected after this preview was made.
     try {
@@ -524,10 +570,17 @@ api.post(
       const { confirm } = z.object({ confirm: z.string().optional() }).parse(req.body ?? {});
       if (confirm !== c.confirmText) throw new HttpError(400, `Type "${c.confirmText}" to confirm.`);
     }
-    const server = await loadServer(String(c.serverId));
+    const server = await loadServer(req, String(c.serverId));
+    const u = userOf(req);
+    const needs = permissionFor(c);
+    if (!can(u, needs)) throw new Forbidden(`Applying ${needs === 'changes.high' ? 'high-risk' : needs === 'changes.medium' ? 'medium-risk' : 'low-risk'} changes needs an administrator.`);
+    await Change.updateOne({ _id: c._id }, { appliedBy: { id: u._id, name: u.name, email: u.email } });
+    await audit('change.apply', `Applied: ${c.summary}`, { req, server, details: { changeId: String(c._id), risk: (c.risk as { level?: string } | undefined)?.level } });
     // Runs in the background: the pipeline finishes even if the browser goes away.
     void runChange(String(c._id))
       .then(async (ran) => {
+        const done = await Change.findById(c._id);
+        if (done && ran) await audit(`change.${done.status}`, `${done.status === 'applied' || done.status === 'applied-with-warnings' ? 'Change applied' : `Change ${done.status}`}: ${done.summary}${done.error ? ` — ${done.error}` : ''}`, { actor: { id: u._id, name: u.name, email: u.email }, server, details: { changeId: String(c._id) } });
         if (ran) await runDiscovery(server);
       })
       .catch((e) => log.warn('change run or re-discovery failed', { error: e }));
@@ -538,7 +591,8 @@ api.post(
 api.post(
   '/changes/:id/cancel',
   h(async (req, res) => {
-    const c = await loadChange(String(req.params.id));
+    const c = await loadChange(req);
+    requirePermission(userOf(req), 'changes.low', 'cancel changes');
     if (c.status === 'previewed') {
       await Change.updateOne({ _id: c._id }, { status: 'cancelled' });
       await purgeSecrets(c._id);
@@ -550,10 +604,10 @@ api.post(
 api.post(
   '/changes/:id/restore',
   h(async (req, res) => {
-    const c = await loadChange(String(req.params.id));
-    const server = await loadServer(String(c.serverId));
+    const c = await loadChange(req);
+    const server = await loadServer(req, String(c.serverId));
     const r = await createRestore(server, String(c._id));
-    res.status(201).json(publicChange(r));
+    res.status(201).json(await created(req, r));
   }),
 );
 
@@ -580,8 +634,10 @@ api.get(
     changeEvents.on(id, onEvent);
     res.on('close', cleanup);
 
-    const c = await loadChange(id).catch((e) => {
-      cleanup();
+    const c = await loadChange(req, id).catch((e) => {
+      // Not found / not yours: stop listening, and let the error handler answer (404), without a stream.
+      clearInterval(heartbeat);
+      changeEvents.off(id, onEvent);
       throw e;
     });
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -601,6 +657,8 @@ api.get(
 export function errorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction) {
   if (err instanceof z.ZodError) return res.status(400).json({ error: err.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ') });
   if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+  if (err instanceof Forbidden) return res.status(403).json({ error: err.message, code: 'forbidden' });
+  if (err instanceof NotFound) return res.status(404).json({ error: err.message });
   if (err instanceof ChangeRefused || err instanceof NotReady) return res.status(422).json({ error: err.message, ...('details' in err && Array.isArray(err.details) ? { details: err.details } : {}) });
   if (err instanceof HostKeyUnknown) return res.status(409).json({ error: 'Confirm the server host key first (Test connection).', hostKey: err.key });
   if (err instanceof HostKeyChanged) return res.status(409).json({ error: err.message, hostKey: err.key, expected: err.expected });

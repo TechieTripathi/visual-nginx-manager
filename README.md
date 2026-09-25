@@ -79,6 +79,19 @@ Open **http://127.0.0.1:5173**. The API runs on `127.0.0.1:5170`, and the web de
 On first start VNM creates a master key at `~/.config/vnm/master.key`. It encrypts stored
 credentials. **Back it up:** without it, saved server credentials can't be decrypted, and you'd have to add the servers again.
 
+**Accounts.** The first account created on the **Sign up** page becomes the **Admin**. Anyone can sign up afterwards and
+gets the **User** role with **no servers**: an admin gives access under **Administration → Users** (per user) or
+**Administration → Servers → Manage access** (per server).
+
+| Role | Can |
+|---|---|
+| Admin | Everything: every server, high-risk changes (shared/global config, stopping Nginx), adding/editing/removing servers, users, roles, audit log |
+| User | Only assigned servers: view everything there, apply low- and medium-risk changes. A high-risk preview says "An administrator has to apply this" |
+
+The API enforces all of this (a server you're not assigned to answers "not found"). Deactivating a user or removing
+their access takes effect on their next request. Sessions end after 12 hours without use and after 7 days at most.
+**Administration → Audit log** shows logins, role and access changes, server changes and every applied change, with who did it.
+
 ### 3.3 Connect
 
 1. Click **+ Connect server**.
@@ -191,9 +204,15 @@ Put them in env files at the repo root, copied from `.env.example`: `.env` is lo
 |---|---|---|
 | `VNM_MONGO_URL` | `mongodb://127.0.0.1:27017/vnm` | MongoDB connection |
 | `VNM_PORT` | `5170` | API port |
-| `VNM_HOST` | `127.0.0.1` | Listen address. VNM has no login yet, so keep it local. |
+| `VNM_HOST` | `127.0.0.1` | Listen address. Anything but local needs HTTPS in front (passwords and cookies). |
 | `VNM_MASTER_KEY_FILE` | `~/.config/vnm/master.key` | Credential encryption key |
 | `VNM_ALLOWED_HOSTS` | (none) | Extra Host header names to accept, comma-separated |
+| `VNM_SESSION_IDLE_HOURS` | `12` | Session ends after this long without use |
+| `VNM_SESSION_MAX_DAYS` | `7` | Session ends this long after login at the latest |
+| `VNM_COOKIE_SECURE` | (auto) | `1` = Secure cookie always, `0` = never; unset = when the request is HTTPS |
+| `VNM_TRUST_PROXY` | (off) | Behind a reverse proxy (e.g. `1` or `loopback`): trust its X-Forwarded-For/Proto |
+| `VNM_CERT_ALERT_DAYS` | `30,14,7` | Certificate expiry alert thresholds |
+| `VNM_SSL_DIR` | (server convention) | Force the folder for uploaded certificates |
 | `VNM_DEBUG` | (off) | Debug logging |
 
 ## 7. Project layout
@@ -227,7 +246,7 @@ docs/PRD.md          Product requirements (Section 0 = this MVP)
 ## 9. Not in this MVP (planned, see docs/PRD.md)
 
 Let's Encrypt wildcard certificates (DNS challenge), topology graph, application detection, a helper script
-for least-privilege access, user accounts and login, raw config editing, and adding new routes to an existing website.
+for least-privilege access, raw config editing, and adding new routes to an existing website.
 
 ## 10. Contributing
 

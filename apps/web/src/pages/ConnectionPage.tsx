@@ -7,6 +7,7 @@ import { api } from '../api';
 import { ConnectionPanel } from '../components/ConnectionPanel';
 import { EditConnection } from '../components/EditConnection';
 import { ErrorText, Modal, PageHeader } from '../components/app';
+import { useAuth } from '../auth';
 import { useServer } from './ServerLayout';
 
 /** Connection checks, host key, sudo password, editing the connection — and removing the server from VNM. */
@@ -14,6 +15,7 @@ export function ConnectionPage() {
   const { id, server: s, onConnectionReady } = useServer();
   const nav = useNavigate();
   const qc = useQueryClient();
+  const canManage = useAuth().can('servers.manage');
   const [deleting, setDeleting] = useState(false);
   const [confirmName, setConfirmName] = useState('');
   const remove = useMutation({
@@ -28,8 +30,9 @@ export function ConnectionPage() {
     <div className="space-y-4">
       <PageHeader level={2} title="Connection" description="Check that VNM can reach this server, what it is allowed to do there, and edit how it connects." />
       <ConnectionPanel server={s} autoTest={!s.hostKey} onReady={onConnectionReady} />
-      <EditConnection server={s} />
+      {canManage ? <EditConnection server={s} /> : <p className="text-sm text-muted-foreground">Only administrators can edit this connection or remove the server.</p>}
 
+      {canManage && (
       <section className="rounded-lg border border-red-200 bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -41,6 +44,7 @@ export function ConnectionPage() {
           </Button>
         </div>
       </section>
+      )}
 
       {deleting && (
         <Modal title="Remove server" onClose={() => setDeleting(false)}>
