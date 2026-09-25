@@ -22,7 +22,7 @@ export function certificatesView(snap: SnapshotLike, now = new Date()) {
   const environment = (snap.environment ?? null) as { canModify: boolean; name?: string; manager?: string } | null;
   return ((snap.certificates ?? []) as CertificateInfo[]).map((c) => ({
     ...c,
-    expiry: expiryOf(c.validTo, now),
+    expiry: expiryOf(c.validTo, now, config.alertDays),
     source: certificateSource(c, { sslDir: config.sslDir, letsencryptLive: config.letsencryptLive, environment }),
   }));
 }

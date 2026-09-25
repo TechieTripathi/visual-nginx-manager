@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, factsDiff, httpsAnalysis, impactOf, isValidDomain, planChange, semanticDiff, type Analysis, type ChangePlan, type ChangeRequest, type DiffEntry, type FactChange } from '@vnm/nginx';
-import { CertificateRejected, checkCustomCertificate, covers, expiryOf, type CertificateInfo } from './certs.js';
+import { CertificateRejected, checkCustomCertificate, covers, expiryOf, storageRoot, type CertificateInfo } from './certs.js';
 import { config } from './config.js';
 import { encrypt } from './crypto.js';
 import { createTwoFilesPatch } from 'diff';
@@ -371,7 +371,7 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
     const known = ((snap.certificates as CertificateInfo[] | undefined) ?? []).find((c) => c.path === path);
     if (!known) throw new ChangeRefused('That certificate is not among the ones found on this server. Refresh discovery and pick it again.');
     if (known.state !== 'ok') throw new ChangeRefused(`That certificate can't be used: ${known.error ?? 'it could not be read'}.`);
-    const expiry = expiryOf(known.validTo);
+    const expiry = expiryOf(known.validTo, new Date(), config.alertDays);
     if (!expiry || expiry.level === 'expired') throw new ChangeRefused('That certificate has expired.');
     const key = keyForCertificate(analysis, path);
     if (!key) throw new ChangeRefused('VNM cannot tell which private key belongs to that certificate (no other site uses it). Upload the certificate and key instead.');
@@ -397,16 +397,34 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
     const cert = checkCustomCertificate(chain, privateKey, domains);
     if (cert.errors.length) throw new CertificateRejected(cert.errors.join(' '), cert.details);
     warnings.push(...cert.warnings);
-    // A new directory every time, so a replacement never overwrites files a site is using.
-    const stamp = `${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}`;
-    const dir = `${config.sslDir}/${certName}/${stamp}`;
-    const files: PlannedFile[] = [
-      { path: `${dir}/fullchain.pem`, before: null, after: cert.chain, nonConfig: true, mode: '0644' },
-      // The key is kept encrypted in VNM's database and never returned by the API.
-      { path: `${dir}/privkey.pem`, before: null, after: encrypt(cert.key), encrypted: true, nonConfig: true, mode: '0600' },
-    ];
-    phases = [{ ...configPhase(planFor(`${dir}/fullchain.pem`, `${dir}/privkey.pem`), files, [{ path: dir, mode: '0700' }]), servedCertificate: { fingerprint: cert.fingerprint, domains } }];
-    next = { subject: cert.subject, issuer: cert.issuer, names: cert.names, validFrom: cert.validFrom, validTo: cert.validTo, path: `${dir}/fullchain.pem`, source: input.method === 'pfx' ? 'Uploaded (.pfx)' : 'Uploaded' };
+    const views = certificatesView(snap);
+    // The same certificate already on the server (same fingerprint, key known from the config): use it, don't copy it.
+    const same = views.find((c) => c.state === 'ok' && !c.source.external && c.fingerprint === cert.fingerprint && keyForCertificate(analysis, c.path));
+    let certPath: string;
+    let keyPath: string;
+    let files: PlannedFile[] = [];
+    let mkdirs: Phase['mkdirs'];
+    if (same) {
+      certPath = same.path;
+      keyPath = keyForCertificate(analysis, same.path)!;
+      warnings.push(`This certificate is already on the server at ${same.path}. VNM uses that file instead of storing a second copy; the key you uploaded is not stored.`);
+    } else {
+      // A new directory every time, so a replacement never overwrites files a site is using. The folder
+      // follows the server's own convention (e.g. /etc/nginx/ssl) unless VNM_SSL_DIR forces one.
+      const root = config.sslDirForced ? config.sslDir : storageRoot(views.filter((c) => c.source.kind === 'server' || c.source.kind === 'vnm'), config.sslDir);
+      const stamp = `${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}`;
+      const dir = `${root}/${certName}/${stamp}`;
+      certPath = `${dir}/fullchain.pem`;
+      keyPath = `${dir}/privkey.pem`;
+      mkdirs = [{ path: dir, mode: '0700' }];
+      files = [
+        { path: certPath, before: null, after: cert.chain, nonConfig: true, mode: '0644' },
+        // The key is kept encrypted in VNM's database until it is written, then removed (purgeSecrets).
+        { path: keyPath, before: null, after: encrypt(cert.key), encrypted: true, nonConfig: true, mode: '0600' },
+      ];
+    }
+    phases = [{ ...configPhase(planFor(certPath, keyPath), files, mkdirs), servedCertificate: { fingerprint: cert.fingerprint, domains } }];
+    next = { subject: cert.subject, issuer: cert.issuer, names: cert.names, validFrom: cert.validFrom, validTo: cert.validTo, path: certPath, source: same ? 'Already on the server (same certificate)' : input.method === 'pfx' ? 'Uploaded (.pfx)' : 'Uploaded' };
     summary = `${title} for ${w.name} with your certificate (${cert.issuer}, valid until ${cert.validTo.slice(0, 10)})${redirectNote}`;
   }
 

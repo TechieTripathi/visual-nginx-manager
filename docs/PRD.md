@@ -6,7 +6,7 @@
 |---|---|
 | Product | Visual Nginx Manager (working name; slug `vnm`) |
 | Document status | Baseline for development |
-| Version | 1.9 |
+| Version | 1.10 |
 | Date | 25 Sep 2026 |
 | Owner | Vishnu Tripathi (Product Owner) |
 | Delivery method | Agile / Scrum, 1-week sprints (Section 16) |
@@ -34,6 +34,7 @@
 | 1.7 | 25 Sep 2026 | Certificate management, step 1: **certificate source** (Let's Encrypt / uploaded with VNM / installed on the server / externally managed by acme.sh or a panel), per-certificate **external management** (inspect only; replacing needs explicit consent), an **HTTPS analysis** of each website, and one **Manage certificate** entry point (FR-907). |
 | 1.8 | 25 Sep 2026 | Certificate management, step 2: plain-language validation errors with **technical details**, a separate **CA/chain** field, reuse of a server certificate **blocked** unless its names cover the site (per-name coverage, wildcard rules), a **Current → New** certificate review, and a post-reload **served-certificate check** (TLS + SNI fingerprint) that rolls back with "New certificate was NOT activated". |
 | 1.9 | 25 Sep 2026 | Certificate management, step 3 (Let's Encrypt): **pre-checks** (certbot, something on port 80, no duplicate port-80 blocks for a name, DNS, port-80 reachability from the VNM host as a warning), **plain-language certbot failures**, **replace an existing certificate with Let's Encrypt** (a server-level redirect moves into `location /` so challenges are reachable), **Renew now** (`certonly --webroot --force-renewal`, reload, served-certificate check), next renewal time and renewal set-up guidance. |
+| 1.10 | 25 Sep 2026 | Certificate management, step 4: uploaded certificates follow the **server's own storage convention** (e.g. `/etc/nginx/ssl`), VNM's layout recognised anywhere; an upload identical to a certificate already on the server **reuses it** instead of copying; **configurable alert thresholds** (default 30/14/7 days, was 30/14/3); the encrypted uploaded key is **removed from the change record** once written, cancelled, or after an unapplied preview expires (1 hour). |
 
 ---
 
@@ -68,7 +69,7 @@ Before the full plan in Section 16, we build a small **working MVP** that proves
 - **Replace certificate** on a website that already has HTTPS (FR-907): upload PEM or .pfx/.p12, or pick a certificate already on the server.
 - Audit history with restore.
 - **Environment detection (FR-404):** Docker- or panel-managed Nginx, or files marked "do not edit", make VNM read-only on that server. Enforced when a change is created and again at Apply.
-- **Certificates (FR-408/409, US-704):** every certificate the configuration uses, with names, issuer, validity, renewal method and site coverage. Expiry alerts at ≤ 30, ≤ 14 and ≤ 3 days. Private keys are never read.
+- **Certificates (FR-408/409, US-704):** every certificate the configuration uses, with names, issuer, validity, renewal method and site coverage. Expiry alerts at ≤ 30, ≤ 14 and ≤ 7 days by default (configurable, `VNM_CERT_ALERT_DAYS`). Private keys are never read.
 - **Logs (FR-1201–1203):** access and error logs per site, parsed with the configured `log_format`; server-side fixed-string search; previous rotated file; download (last 10 MB); live tail (at most 3 per server, 30 minutes each). Only files the configuration writes to can be opened.
 
 **Out (later, per Sections 10–16):** helper script, topology graph, app detection, file-walk mode, operator accounts (VNM binds to 127.0.0.1 only), Advanced Mode editing.
@@ -623,8 +624,8 @@ certbot certonly --webroot -w /var/www/vnm-acme -d <domain> \
 
 **FR-907 Own certificate.** The operator may paste (or load from files) a PEM certificate chain and private key instead of using Let's Encrypt.
 - Checked on the VNM host before anything is sent: both parse, the key belongs to the certificate, the certificate is currently valid, a passphrase-protected key is refused. Warnings (not blocks) for names not covered, self-signed certificates, expiry within 14 days, a missing or misordered intermediate.
-- Written to `/etc/ssl/vnm/<name>/<timestamp>/fullchain.pem` (0644) and `privkey.pem` (0600) in a 0700 directory, through the change pipeline. `nginx -t` then proves Nginx can load them.
-- The private key is never returned by the API, never shown in diffs, never logged, and is stored in the change record only encrypted with the master key (11.5).
+- Written to `<root>/<name>/<timestamp>-<random>/fullchain.pem` (0644) and `privkey.pem` (0600) in a new 0700 directory, through the change pipeline, so no existing file is ever overwritten. `<root>` follows the server's convention: the folder its hand-installed certificates already use (`/etc/nginx/ssl`, `/etc/nginx/certs`, `/etc/nginx/certificates`, `/etc/nginx/tls`, `/etc/ssl/nginx`), else `/etc/ssl/vnm`; `VNM_SSL_DIR` forces one. `nginx -t` then proves Nginx can load them. If the uploaded certificate (same SHA-256 fingerprint) is already on the server with a key the configuration pairs with it, that file is used and nothing is copied.
+- The private key is never returned by the API, never shown in diffs, never logged, and is kept in the change record only encrypted with the master key (11.5), and only until it is written: it is removed when the change finishes (whatever the outcome), when the preview is cancelled, and when an unapplied preview expires after one hour (the change is then cancelled). A `.pfx` password is never stored.
 - Renewal is the operator's job; expiry alerts (US-704) apply.
 - **Formats:** PEM (pasted or loaded from files), or a **.pfx/.p12** bundle plus its password. The bundle is converted to PEM on the VNM host, in memory; the password is used once and never stored or logged. The served chain is the leaf followed by its intermediates (a root CA in the bundle is left out).
 - **A certificate already on the server:** any valid certificate from the latest discovery (e.g. a wildcard used by another site). Its private-key path is taken **only from the configuration** (a block that already pairs them) or from certbot's layout (`live/<name>/privkey.pem`), never from user input. Nothing is uploaded. Warnings for names not covered and for certificates expiring within 30 days.
@@ -1366,7 +1367,7 @@ As a sysadmin, I want VNM to read my configuration without changing a single byt
 - AC3: certbot timer/cron detected where present.
 
 **US-704 · Certificate expiry alerts · 2 · Must · S5** (FR-701, FR-901) — *moved from E7 in v1.1: it's read-only and the S6 dashboard needs it*
-- AC1: alerts at ≤ 30, ≤ 14 and ≤ 3 days, shown on dashboard and website detail.
+- AC1: alerts at ≤ 30, ≤ 14 and ≤ 7 days by default (three configurable thresholds: expiring, soon, critical), shown on dashboard and website detail.
 
 **US-311 · Link proxy targets to applications · 3 · Should · S7** (FR-702)
 - AC1: `127.0.0.1:3000` on `lab-debian` shows the owning process; a non-listening target shows ⚠.

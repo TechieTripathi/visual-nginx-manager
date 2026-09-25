@@ -130,6 +130,9 @@ export async function runChange(changeId: string): Promise<boolean> {
       return {};
     });
 
+    const allPlanned = [...((change.files as PlannedFile[]) ?? []), ...(((change.phases as Phase[] | undefined) ?? []).flatMap((p) => p.files ?? []))];
+    if (allPlanned.some((f) => f.encrypted && !f.after)) throw new StepFailed('This preview has expired and the uploaded private key was removed. Upload the certificate again.');
+
     const request = change.request as { kind?: string; action?: ServiceAction };
     if (request.kind === 'service' && request.action) {
       status = await serviceAction(c, request.action, snapshot.model as NginxModel);
@@ -207,8 +210,30 @@ export async function runChange(changeId: string): Promise<boolean> {
       log.error('could not record change outcome', { changeId, status, error: e });
     }
     changeEvents.emit(changeId, { type: 'done', status, error });
+    // The private key has been written (or never will be): don't keep it, even encrypted (certificate spec §15).
+    await purgeSecrets(changeId).catch((e) => log.error('could not remove the stored private key', { changeId, error: e }));
   }
   return true;
+}
+
+/** Removes uploaded private keys (stored encrypted until applied) from a change record. */
+export async function purgeSecrets(changeId: unknown): Promise<void> {
+  const c = await Change.findById(changeId);
+  if (!c) return;
+  const strip = (files?: PlannedFile[]) => files?.map((f) => (f.encrypted && f.after ? { ...f, after: '' } : f));
+  const files = strip(c.files as PlannedFile[] | undefined) ?? [];
+  const phases = (c.phases as Phase[] | undefined)?.map((p) => (p.files ? { ...p, files: strip(p.files) } : p));
+  await Change.updateOne({ _id: c._id }, { files, ...(phases ? { phases } : {}) });
+}
+
+/** Previews with an uploaded key that were never applied expire after `maxAgeMs`; their key is removed. */
+export async function expireStalePreviews(maxAgeMs = 60 * 60_000): Promise<number> {
+  const stale = await Change.find({ status: 'previewed', createdAt: { $lt: new Date(Date.now() - maxAgeMs) }, 'files.encrypted': true }, { _id: 1 });
+  for (const c of stale) {
+    await Change.updateOne({ _id: c._id, status: 'previewed' }, { status: 'cancelled', error: 'Preview expired: the uploaded private key was removed after an hour. Upload the certificate again.' });
+    await purgeSecrets(c._id);
+  }
+  return stale.length;
 }
 
 /** One step of a change. File phases go through the full safety pipeline; a certbot phase issues a certificate. */

@@ -1,6 +1,6 @@
 import { analyze } from '@vnm/nginx';
 import { describe, expect, it } from 'vitest';
-import { certificateSource as sourceOf, expiryOf } from '../src/certs.js';
+import { certificateSource as sourceOf, expiryOf, storageRoot } from '../src/certs.js';
 import { classifyEnvironment, parseMarkers } from '../src/environment.js';
 
 const conf = (text: string) => analyze({ mainPath: '/etc/nginx/nginx.conf', files: [{ path: '/etc/nginx/nginx.conf', text }] });
@@ -43,9 +43,14 @@ describe('certificate expiry levels (US-704)', () => {
     [60, 'valid'],
     [30, 'expiring'],
     [14, 'soon'],
+    [7, 'critical'],
     [3, 'critical'],
     [-1, 'expired'],
   ])('%i days → %s', (d, level) => expect(expiryOf(inDays(d), now)?.level).toBe(level));
+  it('uses configured thresholds', () => {
+    expect(expiryOf(inDays(40), now, [60, 30, 10])?.level).toBe('expiring');
+    expect(expiryOf(inDays(10), now, [60, 30, 10])?.level).toBe('critical');
+  });
 });
 
 describe('certificate source (certificate spec §13/§14)', () => {
@@ -60,6 +65,12 @@ describe('certificate source (certificate spec §13/§14)', () => {
   ] as const)('%s → %s', (path, renewal, kind, autoRenew) => {
     const s = sourceOf({ path, ...(renewal ? { renewal } : {}) }, opts);
     expect(s).toMatchObject({ kind, autoRenew, external: kind === 'external' });
+  });
+
+  it('storage follows the server\'s convention, and VNM\'s own layout is recognised anywhere', () => {
+    expect(storageRoot([{ path: '/etc/nginx/ssl/a.com.crt' }, { path: '/etc/nginx/ssl/b.com/fullchain.pem' }, { path: '/etc/letsencrypt/live/c/fullchain.pem' }], '/etc/ssl/vnm')).toBe('/etc/nginx/ssl');
+    expect(storageRoot([{ path: '/srv/certs/a.crt' }], '/etc/ssl/vnm')).toBe('/etc/ssl/vnm');
+    expect(sourceOf({ path: '/etc/nginx/ssl/a.com/20260925101500-a1b2c3/fullchain.pem' }, opts).kind).toBe('vnm');
   });
 
   it('everything is external when the whole server is panel- or Docker-managed', () => {
