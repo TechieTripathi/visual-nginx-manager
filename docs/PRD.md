@@ -6,7 +6,7 @@
 |---|---|
 | Product | Visual Nginx Manager (working name; slug `vnm`) |
 | Document status | Baseline for development |
-| Version | 1.3 |
+| Version | 1.4 |
 | Date | 25 Sep 2026 |
 | Owner | Vishnu Tripathi (Product Owner) |
 | Delivery method | Agile / Scrum, 1-week sprints (Section 16) |
@@ -28,6 +28,7 @@
 | 1.1 | 25 Sep 2026 | Review fixes. **Spec:** parse from on-disk bytes, not `nginx -T` (FR-402). Detect config that was never reloaded (FR-410). Rules for includes inside blocks and for inheritance (10.6.2). Looser Website grouping (FR-801). ACME challenge location, renewal deploy hook and compound changes (FR-903, FR-906). Pipeline redrawn with a health baseline, a second drift check and a G4 failure branch (10.11). Health-check rules relaxed to avoid false rollbacks (FR-1108). Helper split into read and write sets, with new read subcommands, fixed `write-config` scope and a sudo/root execution path (11.3). Master key file is the default (11.5). **Plan:** US-303 and US-106 split; US-704 moved to Read; new stories TS-07, US-108, US-109, US-312, US-313, US-406, US-407, US-511, US-705; every sprint ≤ 20 points; buffer sprint before R3; roadmap moved to R4 after S16; risks R-9 to R-12 added. |
 | 1.2 | 25 Sep 2026 | New **FR-804 Domain DNS check**: when adding a website, show whether the domain's A/AAAA records point to this server, and which nameservers (and provider) manage its DNS, including self-hosted DNS on the VPS. Read-only; clarifies the "DNS management" non-goal (7.2). FR-902 now reuses FR-804. Added to Lean MVP scope (0.2). |
 | 1.3 | 25 Sep 2026 | Operator decision: **Stop and Start Nginx** are now offered (FR-1302), with typed confirmation for Stop and Restart; `nginx -t` runs before anything that loads config. **Whole-file website actions** (FR-805): enable, disable and delete work on Partially managed websites too, because they add or remove whole files or links and never edit lines. **Remove route** added to the Lean MVP. Stopping Nginx removed from the non-goals (7.2). |
+| 1.4 | 25 Sep 2026 | **HTTPS in the Lean MVP**: Let's Encrypt as a 3-step compound change (FR-903/906) and **own certificate upload** (new FR-907). New change status "partially applied". Backend protocol in "Change target" relabelled so it is not confused with website HTTPS. |
 
 ---
 
@@ -58,9 +59,10 @@ Before the full plan in Section 16, we build a small **working MVP** that proves
 - **Domain DNS check (FR-804)** when creating a website: does the domain point to this VPS, and which nameservers manage it.
 - **Website and route actions:** enable, disable, delete a website (whole files/links only, FR-805); remove a route.
 - **Nginx controls:** reload, restart, start, stop (FR-1301/1302).
+- **Enable HTTPS** on an HTTP-only website: Let's Encrypt, fully automatic (FR-902/903/906), or the operator's own certificate (FR-907); optional HTTP → HTTPS redirect.
 - Audit history with restore.
 
-**Out (later, per Sections 10–16):** helper script, Let's Encrypt, logs viewer, topology graph, app detection, file-walk mode, operator accounts (VNM binds to 127.0.0.1 only), Advanced Mode editing.
+**Out (later, per Sections 10–16):** helper script, logs viewer, topology graph, app detection, file-walk mode, operator accounts (VNM binds to 127.0.0.1 only), Advanced Mode editing.
 
 ## 0.3 Non-negotiable even in the MVP
 - Never reload Nginx when `nginx -t` fails.
@@ -609,6 +611,14 @@ certbot certonly --webroot -w /var/www/vnm-acme -d <domain> \
 - After issuance, VNM patches `ssl_certificate` / `ssl_certificate_key` into the website through the change pipeline (10.11). The helper validates `<domain>` against `server_name` values and hard-codes the webroot and deploy hook; neither can be supplied by the caller.
 
 **FR-904** Development and automated tests MUST use the Let's Encrypt **staging** environment.
+
+**FR-907 Own certificate.** The operator may paste (or load from files) a PEM certificate chain and private key instead of using Let's Encrypt.
+- Checked on the VNM host before anything is sent: both parse, the key belongs to the certificate, the certificate is currently valid, a passphrase-protected key is refused. Warnings (not blocks) for names not covered, self-signed certificates, expiry within 14 days, a missing or misordered intermediate.
+- Written to `/etc/ssl/vnm/<name>/<timestamp>/fullchain.pem` (0644) and `privkey.pem` (0600) in a 0700 directory, through the change pipeline. `nginx -t` then proves Nginx can load them.
+- The private key is never returned by the API, never shown in diffs, never logged, and is stored in the change record only encrypted with the master key (11.5).
+- Renewal is the operator's job; expiry alerts (US-704) apply.
+
+**Lean MVP scope for HTTPS:** only an enabled, HTTP-only website with a single server block listening on port 80 (not the catch-all default site). Anything else is refused with a reason. When the redirect is chosen, the block moves to 443, and a new port-80 block redirects, keeping the ACME location. Otherwise `listen 443 ssl` is added and HTTP stays available. If certbot fails, the first step (the challenge location) stays applied and the change is reported as **partially applied**; Restore undoes it.
 
 **FR-905** Out of scope: wildcard certificates, DNS-01, non-certbot ACME clients for issuance (existing certificates from any issuer are still displayed and attachable).
 

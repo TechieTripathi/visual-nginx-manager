@@ -92,7 +92,7 @@ export function TargetChange({
         </Field>
       )}
       <div className="grid grid-cols-[6rem_1fr_7rem] gap-2">
-        <Field label="Scheme">
+        <Field label="Backend protocol">
           <select value={scheme} onChange={(e) => setScheme(e.target.value as 'http' | 'https')} className="block w-full rounded-md px-2 py-1.5 text-sm ring-1 ring-slate-300">
             <option>http</option>
             <option>https</option>
@@ -105,6 +105,10 @@ export function TargetChange({
           <Input value={port} onChange={(e) => setPort(e.target.value)} type="number" min={1} max={65535} required autoFocus={!withDomain} />
         </Field>
       </div>
+      <p className="-mt-2 text-xs text-slate-500">
+        How Nginx talks to your app, usually <span className="font-mono">http</span> for apps on this server. This is not the website's HTTPS — use{' '}
+        <strong>Enable HTTPS</strong> on the website page for that.
+      </p>
       <ErrorText error={error} />
       <div className="flex justify-end gap-2">
         <Button type="button" onClick={onClose}>

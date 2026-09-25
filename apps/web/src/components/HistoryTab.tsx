@@ -36,7 +36,7 @@ export function HistoryTab({ serverId, canWrite }: { serverId: string; canWrite:
               <Button variant="ghost" onClick={() => setOpen(open === c.id ? null : c.id)} aria-expanded={open === c.id}>
                 {open === c.id ? 'Hide' : 'Details'}
               </Button>
-              {(c.status === 'applied' || c.status === 'applied-with-warnings') && c.kind !== 'service' && (
+              {(c.status === 'applied' || c.status === 'applied-with-warnings' || c.status === 'partially-applied') && c.kind !== 'service' && (
                 <Button onClick={() => startRestore(c.id)} disabled={!canWrite}>
                   Restore
                 </Button>

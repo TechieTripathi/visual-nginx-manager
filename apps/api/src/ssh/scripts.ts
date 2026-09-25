@@ -48,13 +48,15 @@ cat > "$d/content" || exit 1
 echo "$d/content"`,
 
   /**
-   * $1 = uploaded temp file, $2 = destination. Atomic replace, keeping owner/group/mode of an existing file.
+   * $1 = uploaded temp file, $2 = destination, $3 = mode for a new file (0644 or 0600).
+   * Atomic replace, keeping owner/group/mode of an existing file.
    * The temp file lives in a fresh root-only directory (mktemp -d), so nothing pre-planted in the target
    * directory (e.g. a symlink) can redirect the root write.
    */
   atomicWrite: `set -e
-src=$1; dst=$2
+src=$1; dst=$2; mode=\${3:-0644}
 case "$src" in /tmp/vnm.*/content) ;; *) echo "refusing source $src" >&2; exit 3 ;; esac
+case "$mode" in 0644|0600) ;; *) echo "refusing mode $mode" >&2; exit 5 ;; esac
 dir=$(dirname -- "$dst")
 [ -d "$dir" ] && [ ! -L "$dir" ]
 if [ -e "$dst" ] && [ ! -f "$dst" -o -L "$dst" ]; then echo "$dst is not a regular file" >&2; exit 4; fi
@@ -65,7 +67,7 @@ if [ -e "$dst" ]; then
   chown --reference="$dst" -- "$td/f"
   chmod --reference="$dst" -- "$td/f"
 else
-  chmod 0644 -- "$td/f"
+  chmod "$mode" -- "$td/f"
 fi
 mv -fT -- "$td/f" "$dst"
 rm -rf -- "$(dirname -- "$src")"`,
@@ -112,6 +114,12 @@ for p do rm -f -- "$p"; done`,
 
   /** $1 = link target, $2 = link path. Fails if anything already exists at $2. */
   symlink: `ln -sT -- "$1" "$2"`,
+
+  /** $1 = mode (0700 or 0755), rest = directories to create (root-owned). */
+  mkdirs: `set -e
+mode=$1; shift
+case "$mode" in 0700|0755) ;; *) exit 5 ;; esac
+for d do mkdir -p -m "$mode" -- "$d"; done`,
 
   /** $1 = pid file: prints the master pid. */
   readPid: `cat -- "$1" 2>/dev/null || true`,

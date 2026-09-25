@@ -107,6 +107,11 @@ credentials. **Back it up:** without it, saved server credentials can't be decry
 - **Remove a route:** click **Remove** next to it (simple routes in the site's own file only).
 - **Disable / enable a website:** removes or recreates its `sites-enabled` link; the file stays in `sites-available`.
 - **Delete a website:** removes its file and link after a backup. You type the domain to confirm.
+- **Enable HTTPS:** on an HTTP-only website, click **🔒 Enable HTTPS**:
+  - **Let's Encrypt** (free, automatic): every domain must point to the server and `certbot` must be installed (`sudo apt install certbot`). VNM adds a challenge location, runs `certbot certonly --webroot`, then switches the site to HTTPS. Renewals reload Nginx automatically.
+  - **Your own certificate**: paste the certificate (plus intermediates) and the private key. VNM checks that they match and are valid before sending anything. The key is stored with mode 0600 and never shown again.
+  - Tick **Redirect HTTP → HTTPS** to send all visitors to HTTPS.
+  - The **Backend protocol** field in *Change target* is how Nginx talks to your app. It is not the website's HTTPS.
 - **Nginx controls** (on the Nginx card): **Reload**, **Restart**, **Stop**, **Start**. `nginx -t` runs first; Restart and Stop need the server name typed, because they interrupt every site.
 - **Add a website:** click **+ Add website** on the server page and enter the domain plus the backend host and port.
   VNM puts the file where your server already keeps sites:
@@ -203,5 +208,5 @@ docs/PRD.md          Product requirements (Section 0 = this MVP)
 
 ## 9. Not in this MVP (planned, see docs/PRD.md)
 
-Let's Encrypt / HTTPS setup, logs viewer, topology graph, application detection, a helper script
+HTTPS for websites with several server blocks or other ports, wildcard certificates, logs viewer, topology graph, application detection, a helper script
 for least-privilege access, user accounts and login, raw config editing, and adding new routes to an existing website.

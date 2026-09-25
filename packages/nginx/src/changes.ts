@@ -3,6 +3,7 @@ import { semanticDiff, serverKey, type DiffEntry } from './diff.js';
 import { buildModel, type ModelRefs, type NginxModel } from './model.js';
 import { basename, dirname, globToRegExp, join } from './paths.js';
 import { formatTarget, isValidDomain, isValidUrlPath, validateTarget, type TargetInput } from './validate.js';
+import { ACME_PATH, planAcmeLocation, planHttpsConfig, type HttpsConfigInput } from './https.js';
 
 /** Replace [start, end) of the original text with `text`. */
 export interface Edit {
@@ -39,6 +40,12 @@ export interface FileChange {
   delete?: boolean;
   /** Only the sites-enabled symlink is created or removed; the file itself stays untouched (enable/disable). */
   linkOnly?: boolean;
+  /** Not Nginx configuration (a certificate or key file): written, but never parsed or simulated. */
+  nonConfig?: boolean;
+  /** `after` is encrypted with the VNM master key (private keys); decrypted only when writing. */
+  encrypted?: boolean;
+  /** File mode for a new file (private keys use 0600). */
+  mode?: '0600' | '0644';
 }
 
 /**
@@ -83,7 +90,9 @@ export type ChangeRequest =
   | { kind: 'remove-route'; routeId: string }
   | { kind: 'disable-website'; websiteId: string }
   | { kind: 'enable-website'; websiteId: string }
-  | { kind: 'delete-website'; websiteId: string };
+  | { kind: 'delete-website'; websiteId: string }
+  | { kind: 'add-acme-location'; websiteId: string }
+  | ({ kind: 'enable-https-config' } & HttpsConfigInput);
 
 export interface ChangePlan {
   summary: string;
@@ -121,14 +130,18 @@ export function planChange(a: Analysis, req: ChangeRequest): ChangePlan {
         ? planCreateReverseProxy(a, req)
         : req.kind === 'remove-route'
           ? planRemoveRoute(a, req)
-          : planWebsiteFile(a, req);
+          : req.kind === 'add-acme-location'
+            ? (planAcmeLocation(a, req.websiteId) ?? noChange())
+            : req.kind === 'enable-https-config'
+              ? planHttpsConfig(a, req)
+              : planWebsiteFile(a, req);
   // Verify intent before anything touches a server: apply in memory, re-parse, and compare.
   const after = applyPlanInMemory(a, plan);
   if (after.config.errors.length > a.config.errors.length) {
     throw new ChangeRefused(`The generated configuration does not parse: ${after.config.errors.at(-1)!.message}`);
   }
   const actual = semanticDiff(a.model, after.model);
-  checkIntent(req, actual, a.model);
+  checkIntent(req, actual, a.model, after.model);
   plan.expected = actual;
   return plan;
 }
@@ -320,6 +333,10 @@ function planWebsiteFile(a: Analysis, req: WebsiteFileRequest): ChangePlan {
   };
 }
 
+function noChange(): ChangePlan {
+  return { summary: 'No change needed', changes: [], expected: [], warnings: [] };
+}
+
 /** Rebuilds the analysis as if the plan's files had been written. */
 export function applyPlanInMemory(a: Analysis, plan: ChangePlan): Analysis {
   const files: ConfigFileInput[] = [...a.config.files.values()].map((f) => ({ path: f.path, realPath: f.realPath, utf8: f.utf8, text: f.text }));
@@ -327,7 +344,7 @@ export function applyPlanInMemory(a: Analysis, plan: ChangePlan): Analysis {
 }
 
 /** G4 at planning time: the change must do exactly what was asked and nothing else. */
-function checkIntent(req: ChangeRequest, diff: DiffEntry[], model: NginxModel): void {
+function checkIntent(req: ChangeRequest, diff: DiffEntry[], model: NginxModel, after: NginxModel): void {
   const fail = (why: string) => {
     throw new ChangeRefused(`Safety check failed: ${why}. Nothing was changed.`);
   };
@@ -338,6 +355,22 @@ function checkIntent(req: ChangeRequest, diff: DiffEntry[], model: NginxModel): 
     if (diff.length !== 1 || diff[0]!.kind !== 'added' || !diff[0]!.server.includes(req.domain.trim().toLowerCase())) {
       fail('creating the website would change other configuration');
     }
+  } else if (req.kind === 'add-acme-location') {
+    if (diff.length !== 1 || diff[0]!.kind !== 'changed' || !diff[0]!.field?.includes(ACME_PATH) || diff[0]!.before !== undefined) {
+      fail('adding the challenge location would change more than that');
+    }
+  } else if (req.kind === 'enable-https-config') {
+    const w = model.websites.find((x) => x.id === req.websiteId)!;
+    const s = model.servers.find((x) => w.serverIds.includes(x.id))!;
+    const prefix = `${s.realFile} ${[...s.domains].sort().join(',') || '_'} :`;
+    if (diff.length === 0 || diff.some((d) => !d.server.startsWith(prefix))) fail('enabling HTTPS would change other websites');
+    const now = after.websites.find((x) => x.enabled && x.name === w.name);
+    if (!now?.https) fail('the website would not end up with HTTPS');
+    if (req.redirect && !now?.httpToHttps) fail('HTTP would not redirect to HTTPS');
+    // Every route of the site must still exist, unchanged, on the HTTPS block.
+    const httpsBlock = after.servers.find((x) => now!.serverIds.includes(x.id) && x.listen.some((l) => l.ssl))!;
+    const routes = (b: typeof s) => b.routes.map((r) => `${r.match} ${r.path} ${r.target?.raw ?? r.root ?? r.redirect?.url ?? r.type}`).sort().join('|');
+    if (routes(httpsBlock) !== routes(s)) fail('the HTTPS site would not serve the same routes');
   } else if (req.kind === 'remove-route') {
     if (diff.length !== 1 || diff[0]!.kind !== 'changed' || !diff[0]!.field?.startsWith('location') || diff[0]!.after !== undefined) {
       fail('removing the route would change more than that route');

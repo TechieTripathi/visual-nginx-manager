@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { analyze, applyFileChanges, sameDiff, semanticDiff, type DiffEntry, type FileChange, type NginxModel } from '@vnm/nginx';
+import { analyze, applyFileChanges, sameDiff, semanticDiff, type ConfigFileInput, type DiffEntry, type FileChange, type NginxModel } from '@vnm/nginx';
+import { decrypt } from './crypto.js';
 import { config } from './config.js';
-import { analysisFromSnapshot, processInfo, readRemoteFiles, sha256, type NginxInfo, type SnapshotFile } from './discovery.js';
+import { processInfo, readRemoteFiles, sha256, type NginxInfo, type SnapshotFile } from './discovery.js';
 import { log } from './log.js';
 import { Change, Lock, Server, Snapshot, type ServerDoc } from './models.js';
 import type { Remote } from './ssh/remote.js';
@@ -34,6 +35,10 @@ interface Ctx {
   beforeModel?: NginxModel;
   /** Outcome of any rollback: "ok" only when restore, nginx -t and (if needed) reload all succeeded. */
   rollback: 'none' | 'ok' | 'failed';
+  /** Step-name prefix for multi-phase changes, e.g. "3/3 Enable HTTPS: ". */
+  prefix: string;
+  /** File phases already applied and verified (for "partially applied"). */
+  appliedPhases?: number;
 }
 
 async function step(changeId: string, name: string, status: StepStatus, detail = '') {
@@ -51,7 +56,8 @@ async function step(changeId: string, name: string, status: StepStatus, detail =
 }
 
 /** Runs `fn` as a named step, recording running → ok/warning/failed. */
-async function run<T>(ctx: Ctx, name: string, fn: () => Promise<{ value?: T; detail?: string; warning?: boolean }>): Promise<T> {
+async function run<T>(ctx: Ctx, stepName: string, fn: () => Promise<{ value?: T; detail?: string; warning?: boolean }>): Promise<T> {
+  const name = ctx.prefix + stepName;
   await step(ctx.changeId, name, 'running');
   try {
     const r = await fn();
@@ -75,7 +81,7 @@ async function acquireLock(serverId: string, changeId: string): Promise<void> {
 
 const releaseLock = (serverId: string, changeId: string) => Lock.deleteOne({ serverId, changeId });
 
-export type FinalStatus = 'applied' | 'applied-with-warnings' | 'failed' | 'rolled-back' | 'rollback-failed';
+export type FinalStatus = 'applied' | 'applied-with-warnings' | 'partially-applied' | 'failed' | 'rolled-back' | 'rollback-failed';
 
 /**
  * The whole FR-11xx pipeline for one previewed change. Never throws; the outcome is stored on the change.
@@ -109,6 +115,7 @@ export async function runChange(changeId: string): Promise<boolean> {
       backupDir: `${config.backupRoot}/${changeId}`,
       rollback: 'none',
       beforeModel: snapshot.model as NginxModel,
+      prefix: '',
     };
     const c = ctx;
 
@@ -124,61 +131,134 @@ export async function runChange(changeId: string): Promise<boolean> {
       return true;
     }
 
-    await run(c, 'Check for changes made outside VNM', () => driftCheck(c, change.baseHashes as Record<string, string | null>));
-    const baseline = await run(c, 'Health baseline', () => baselineChecks(c, snapshot.model as NginxModel));
-    await run(c, 'Back up files', () => backup(c));
-    await Change.updateOne({ _id: changeId }, { backupDir: c.backupDir });
+    const phases: Phase[] = (change.phases as Phase[] | undefined)?.length
+      ? (change.phases as Phase[])
+      : [{ title: '', files: change.files as PlannedFile[], expected: change.expected as DiffEntry[], baseHashes: change.baseHashes as Record<string, string | null> }];
+    const multi = phases.length > 1;
+    let current: ConfigFileInput[] = (snapshot.files as SnapshotFile[]).filter((f) => !f.error).map((f) => ({ path: f.path, realPath: f.realPath, utf8: f.utf8, text: f.text }));
+    let baseline: Baseline | null = null;
+    const results: Array<'applied' | 'applied-with-warnings'> = [];
 
-    try {
-      await run(c, 'Write files', () => writeFiles(c));
-      await run(c, 'Verify written configuration', () => verifyOnDisk(c, snapshot.files as SnapshotFile[], change.expected as DiffEntry[]));
-      await run(c, 'Test configuration (nginx -t)', () => nginxTest(c));
-    } catch (e) {
-      // Nothing was reloaded: restore the files and prove the restored config is valid.
-      await rollbackAfter(c, false, e);
-      throw e;
-    }
-
-    if (c.nginx.masterPid) {
-      let health: Health;
-      try {
-        await run(c, 'Reload Nginx', () => reload(c));
-        health = await run(c, 'Health checks', () => healthChecks(c, baseline));
-      } catch (e) {
-        // Reload failed, or the checks themselves broke: the new config is not verified, so undo it.
-        await rollbackAfter(c, true, e);
-        throw e;
+    for (const [i, phase] of phases.entries()) {
+      c.prefix = multi ? `${i + 1}/${phases.length} ${phase.title}: ` : '';
+      for (const d of phase.mkdirs ?? []) {
+        const r = await c.remote.script('mkdirs', [d.mode, d.path], { sudo: true });
+        if (r.code !== 0) throw new StepFailed(`Could not create ${d.path}: ${r.stderr.trim()}`);
       }
-      if (health.rollback) {
-        await rollbackAfter(c, true, new StepFailed(health.reason));
-        await run(c, 'Re-check restored configuration', async () => {
-          const again = await healthChecks(c, baseline);
-          return { detail: again.detail, warning: again.warning };
-        }).catch(() => {});
-        status = 'rolled-back';
-        error = health.reason;
-      } else status = health.warnings ? 'applied-with-warnings' : 'applied';
-    } else {
-      await step(changeId, 'Reload Nginx', 'skipped', 'Nginx is not running, so it was not reloaded. The new configuration will be used when Nginx starts.');
-      status = 'applied-with-warnings';
+      if (phase.certbot) {
+        await run(c, 'Issue certificate', () => issueCertificate(c, phase.certbot!));
+        continue;
+      }
+      c.files = phase.files ?? [];
+      c.backupDir = `${config.backupRoot}/${changeId}${multi ? `-${i + 1}` : ''}`;
+      c.rollback = 'none';
+      baseline ??= await run(c, 'Health baseline', () => baselineChecks(c, snapshot.model as NginxModel));
+      const outcome = await applyFilePhase(c, phase, current, baseline);
+      if (outcome.status === 'rolled-back') {
+        status = results.length ? 'partially-applied' : 'rolled-back';
+        error = outcome.error;
+        return true;
+      }
+      results.push(outcome.status);
+      current = applyFileChanges(current, configOnly(c.files));
+      c.appliedPhases = results.length;
     }
+    status = results.includes('applied-with-warnings') ? 'applied-with-warnings' : 'applied';
 
     await session.remote.script('pruneBackups', [config.backupRoot, String(config.backupsToKeep)], { sudo: true }).catch(() => {});
   } catch (e) {
     error = (e as Error).message;
     // Report what really happened: a rollback only counts if restore, nginx -t and reload all succeeded.
-    status = ctx?.rollback === 'ok' ? 'rolled-back' : ctx?.rollback === 'failed' ? 'rollback-failed' : 'failed';
+    status =
+      ctx?.rollback === 'failed'
+        ? 'rollback-failed'
+        : ctx?.appliedPhases
+          ? 'partially-applied'
+          : ctx?.rollback === 'ok'
+            ? 'rolled-back'
+            : 'failed';
     log.warn('change failed', { changeId, status, error });
   } finally {
     try {
       if (locked) await releaseLock(serverId, changeId);
-      await Change.updateOne({ _id: changeId }, { status, error });
+      await Change.updateOne({ _id: changeId }, { status, error, appliedPhases: ctx?.appliedPhases ?? 0 });
     } catch (e) {
       log.error('could not record change outcome', { changeId, status, error: e });
     }
     changeEvents.emit(changeId, { type: 'done', status, error });
   }
   return true;
+}
+
+/** One step of a change. File phases go through the full safety pipeline; a certbot phase issues a certificate. */
+export interface Phase {
+  title: string;
+  files?: PlannedFile[];
+  expected?: DiffEntry[];
+  baseHashes?: Record<string, string | null>;
+  /** Directories to create first (e.g. the ACME webroot, a certificate folder). */
+  mkdirs?: { path: string; mode: '0700' | '0755' }[];
+  /** `certbot` arguments (built and validated by services.ts). */
+  certbot?: string[];
+}
+
+/** Files that are Nginx configuration (certificates and keys are not parsed as config). */
+const configOnly = (files: PlannedFile[]) => files.filter((f) => !f.nonConfig);
+
+/** Content to write: private keys are stored encrypted in the change record and decrypted only here. */
+const contentOf = (f: PlannedFile) => (f.encrypted ? decrypt(f.after) : f.after);
+
+async function applyFilePhase(c: Ctx, phase: Phase, current: ConfigFileInput[], baseline: Baseline): Promise<{ status: 'applied' | 'applied-with-warnings' | 'rolled-back'; error: string }> {
+  await run(c, 'Check for changes made outside VNM', () => driftCheck(c, phase.baseHashes ?? {}));
+  await run(c, 'Back up files', () => backup(c));
+  await Change.updateOne({ _id: c.changeId }, { backupDir: c.backupDir });
+
+  try {
+    await run(c, 'Write files', () => writeFiles(c));
+    await run(c, 'Verify written configuration', () => verifyOnDisk(c, current, phase.expected ?? []));
+    await run(c, 'Test configuration (nginx -t)', () => nginxTest(c));
+  } catch (e) {
+    // Nothing was reloaded: restore the files and prove the restored config is valid.
+    await rollbackAfter(c, false, e);
+    throw e;
+  }
+
+  if (!c.nginx.masterPid) {
+    await step(c.changeId, c.prefix + 'Reload Nginx', 'skipped', 'Nginx is not running, so it was not reloaded. The new configuration will be used when Nginx starts.');
+    return { status: 'applied-with-warnings', error: '' };
+  }
+  let health: Health;
+  try {
+    await run(c, 'Reload Nginx', () => reload(c));
+    health = await run(c, 'Health checks', () => healthChecks(c, baseline));
+  } catch (e) {
+    // Reload failed, or the checks themselves broke: the new config is not verified, so undo it.
+    await rollbackAfter(c, true, e);
+    throw e;
+  }
+  if (health.rollback) {
+    await rollbackAfter(c, true, new StepFailed(health.reason));
+    await run(c, 'Re-check restored configuration', async () => {
+      const again = await healthChecks(c, baseline);
+      return { detail: again.detail, warning: again.warning };
+    }).catch(() => {});
+    return { status: 'rolled-back', error: health.reason };
+  }
+  return { status: health.warnings ? 'applied-with-warnings' : 'applied', error: '' };
+}
+
+/** FR-903: certbot certonly --webroot (never --nginx); the certificate file must exist afterwards. */
+async function issueCertificate(c: Ctx, args: string[]) {
+  const r = await c.remote.run(['certbot', ...args], { sudo: true, timeoutMs: 240_000 });
+  if (r.code !== 0) {
+    const why = (r.stderr + '\n' + r.stdout.toString()).split('\n').filter((l) => /error|detail|problem|fail|unauthorized|timeout|dns/i.test(l)).slice(0, 6).join(' ').trim();
+    throw new StepFailed(`certbot could not issue the certificate: ${why || r.stderr.trim().split('\n').slice(-3).join(' ')}`);
+  }
+  const name = args[args.indexOf('--cert-name') + 1]!;
+  const live = `${config.letsencryptLive}/${name}`;
+  const t = await c.remote.run(['test', '-f', `${live}/fullchain.pem`], { sudo: true });
+  if (t.code !== 0) throw new StepFailed(`certbot finished, but ${live}/fullchain.pem does not exist.`);
+  return { detail: `certificate saved in ${live}/ (renewals reload Nginx automatically)` };
 }
 
 async function driftCheck(ctx: Ctx, base: Record<string, string | null>) {
@@ -260,10 +340,10 @@ async function writeFiles(ctx: Ctx) {
       if (l.code !== 0) throw new StepFailed(`Could not create ${f.symlink.link}: ${l.stderr.trim()}`);
       continue;
     }
-    const up = await ctx.remote.script('upload', [], { stdin: f.after });
+    const up = await ctx.remote.script('upload', [], { stdin: contentOf(f) });
     const tmp = up.stdout.toString().trim();
     if (up.code !== 0 || !UPLOAD_PATH.test(tmp)) throw new StepFailed(`Upload failed: ${up.stderr.trim() || tmp}`);
-    const w = await ctx.remote.script('atomicWrite', [tmp, f.path], { sudo: true });
+    const w = await ctx.remote.script('atomicWrite', [tmp, f.path, f.mode ?? '0644'], { sudo: true });
     if (w.code !== 0) throw new StepFailed(`Writing ${f.path} failed: ${w.stderr.trim()}`);
     if (f.symlink) {
       const l = await ctx.remote.script('symlink', [f.symlink.target, f.symlink.link], { sudo: true });
@@ -278,17 +358,18 @@ async function writeFiles(ctx: Ctx) {
 }
 
 /** G4 after writing: the bytes on disk are what we planned, and they mean what the preview said. */
-async function verifyOnDisk(ctx: Ctx, snapshotFiles: SnapshotFile[], expected: DiffEntry[]) {
+async function verifyOnDisk(ctx: Ctx, current: ConfigFileInput[], expected: DiffEntry[]) {
   const written = ctx.files.filter((f) => !f.delete);
   const disk = await readRemoteFiles(ctx.remote, written.map((f) => f.path), true);
   for (const f of written) {
     const d = disk.find((x) => x.path === f.path);
-    if (!d?.bytes || d.bytes.toString('utf8') !== f.after) throw new StepFailed(`${f.path} on disk does not match what was written.`);
+    if (!d?.bytes || d.bytes.toString('utf8') !== contentOf(f)) throw new StepFailed(`${f.path} on disk does not match what was written.`);
   }
   const gone = ctx.files.filter((f) => f.delete).flatMap((f) => (f.linkOnly ? [f.symlink?.link ?? f.path] : [f.path, ...(f.symlink ? [f.symlink.link] : [])]));
   for (const f of await readRemoteFiles(ctx.remote, gone, true)) if (f.exists) throw new StepFailed(`${f.path} still exists after removing it.`);
-  const before = analysisFromSnapshot({ nginx: ctx.nginx, files: snapshotFiles });
-  const after = simulate(ctx.nginx, snapshotFiles, ctx.files);
+  const mainPath = ctx.nginx.confPath ?? '/etc/nginx/nginx.conf';
+  const before = analyze({ mainPath, files: current });
+  const after = analyze({ mainPath, files: applyFileChanges(current, configOnly(ctx.files)) });
   const actual = semanticDiff(before.model, after.model);
   if (!sameDiff(actual, expected)) throw new StepFailed('The written configuration does not match the previewed change.');
   ctx.afterModel = after.model;
@@ -298,7 +379,7 @@ async function verifyOnDisk(ctx: Ctx, snapshotFiles: SnapshotFile[], expected: D
 /** Analysis of a snapshot as if `planned` had been applied (used for previews and for verification). */
 export function simulate(nginx: NginxInfo, snapshotFiles: SnapshotFile[], planned: PlannedFile[]) {
   const files = snapshotFiles.filter((f) => !f.error).map((f) => ({ path: f.path, realPath: f.realPath, utf8: f.utf8, text: f.text }));
-  return analyze({ mainPath: nginx.confPath ?? '/etc/nginx/nginx.conf', files: applyFileChanges(files, planned) });
+  return analyze({ mainPath: nginx.confPath ?? '/etc/nginx/nginx.conf', files: applyFileChanges(files, configOnly(planned)) });
 }
 
 type ServiceAction = 'reload' | 'restart' | 'start' | 'stop';

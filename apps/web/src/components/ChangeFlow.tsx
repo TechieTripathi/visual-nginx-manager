@@ -10,6 +10,7 @@ export const statusView: Record<ChangeStatus, { label: string; tone: 'green' | '
   'applied-with-warnings': { label: '⚠ Applied with warnings', tone: 'amber' },
   failed: { label: '✕ Not applied', tone: 'red' },
   'rolled-back': { label: '↺ Rolled back', tone: 'amber' },
+  'partially-applied': { label: '◐ Partially applied', tone: 'amber' },
   'rollback-failed': { label: '✕ Rollback failed — check server', tone: 'red' },
   cancelled: { label: 'Cancelled', tone: 'slate' },
 };
@@ -178,6 +179,7 @@ export function ChangeFlow({ change: initial, canWrite, onClose }: { change: Cha
           {change.status === 'applied-with-warnings' && 'The change is live. Review the warnings above; you can restore it from History.'}
           {change.status === 'rolled-back' && <>A check failed, so VNM restored your previous configuration. {change.error}</>}
           {change.status === 'failed' && <>Nothing was applied. {change.error}</>}
+          {change.status === 'partially-applied' && <>The first steps are live and verified; a later step failed, so it was not applied. {change.error}</>}
           {change.status === 'rollback-failed' && (
             <>
               The change failed and VNM could not fully restore the previous configuration. Check the server now; the backup is in {change.backupDir}. {change.error}

@@ -73,13 +73,17 @@ const changeSchema = new Schema(
     expected: Schema.Types.Mixed,
     /** SHA-256 of each file this change touches, taken when the preview was built (drift check). */
     baseHashes: Schema.Types.Mixed,
-    status: { type: String, enum: ['previewed', 'running', 'applied', 'applied-with-warnings', 'failed', 'rolled-back', 'rollback-failed', 'cancelled'], default: 'previewed' },
+    status: { type: String, enum: ['previewed', 'running', 'applied', 'applied-with-warnings', 'partially-applied', 'failed', 'rolled-back', 'rollback-failed', 'cancelled'], default: 'previewed' },
     steps: [stepSchema],
     error: String,
     backupDir: String,
     restoreOf: { type: Schema.Types.ObjectId, ref: 'Change' },
     /** Text the operator must type to apply (server name for stop/restart, domain for delete). */
     confirmText: String,
+    /** Multi-step changes (e.g. Let's Encrypt): file phases and a certbot phase, run in order. */
+    phases: Schema.Types.Mixed,
+    /** How many file phases were applied (for restoring a partially applied change). */
+    appliedPhases: Number,
   },
   { timestamps: true, minimize: false },
 );

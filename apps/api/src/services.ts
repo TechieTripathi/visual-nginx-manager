@@ -1,10 +1,13 @@
-import { ChangeRefused, planChange, semanticDiff, type ChangeRequest } from '@vnm/nginx';
+import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, isValidDomain, planChange, semanticDiff, type ChangeRequest } from '@vnm/nginx';
+import { checkCustomCertificate } from './certs.js';
+import { config } from './config.js';
+import { encrypt } from './crypto.js';
 import { createTwoFilesPatch } from 'diff';
 import type { Types } from 'mongoose';
 import { analysisFromSnapshot, discover, sha256, type NginxInfo, type SnapshotFile } from './discovery.js';
 import { checkDomain } from './dns.js';
 import { Change, Snapshot, type ServerDoc } from './models.js';
-import { simulate, type PlannedFile } from './pipeline.js';
+import { simulate, type Phase, type PlannedFile } from './pipeline.js';
 import { getSession } from './ssh/sessions.js';
 
 export async function runDiscovery(server: ServerDoc) {
@@ -29,6 +32,7 @@ export const latestSnapshot = (serverId: Types.ObjectId) => Snapshot.findOne({ s
 function unifiedDiff(files: PlannedFile[]): string {
   return files
     .map((f) => {
+      if (f.nonConfig) return `# new file ${f.path} (${f.mode === '0600' ? 'private key, mode 0600 — content hidden' : 'certificate'})\n`;
       if (f.linkOnly) return `# ${f.delete ? 'Remove' : 'Create'} symlink ${f.symlink?.link} -> ${f.symlink?.target}\n# (the file itself is not changed)\n`;
       return createTwoFilesPatch(f.before === null ? '/dev/null' : f.path, f.delete ? '/dev/null' : f.path, f.before ?? '', f.delete ? '' : f.after, '', '', { context: 3 });
     })
@@ -125,17 +129,119 @@ export async function domainCheck(server: ServerDoc, domain: string) {
   return checkDomain(domain, { host: server.host, interfaceIps: ips });
 }
 
+export interface HttpsInput {
+  websiteId: string;
+  method: 'letsencrypt' | 'custom';
+  email?: string;
+  certificate?: string;
+  privateKey?: string;
+  redirect: boolean;
+}
+
+const EMAIL = /^[^\s@]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,}$/i;
+
+/** FR-902/903/906: enable HTTPS with Let's Encrypt (3 steps) or with the operator's own certificate. */
+export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
+  const snap = await latestSnapshot(server._id);
+  if (!snap?.model) throw new NotReady('Run discovery first.');
+  const analysis = analysisFromSnapshot(snap as never);
+  const w = analysis.model.websites.find((x) => x.id === input.websiteId);
+  if (!w) throw new ChangeRefused('Website not found. Refresh and try again.');
+  const domains = w.domains.filter((d) => isValidDomain(d));
+  if (domains.length === 0) throw new ChangeRefused(`${w.name} has no domain name that can go on a certificate.`);
+  const session = await getSession(server);
+  if (!session.remote.canWrite) throw new ChangeRefused('This connection is read-only, so HTTPS cannot be set up.');
+  const warnings: string[] = [];
+  const certName = domains.includes(w.name) ? w.name : domains[0]!;
+  let phases: Phase[];
+  let summary: string;
+
+  if (input.method === 'letsencrypt') {
+    if (w.domains.some((d) => d.includes('*'))) throw new ChangeRefused('Wildcard names need a DNS challenge, which VNM does not support. Use your own certificate instead.');
+    if (input.email && !EMAIL.test(input.email)) throw new ChangeRefused(`"${input.email}" is not a valid email address.`);
+    const version = await session.remote.run(['certbot', '--version']);
+    if (version.code !== 0) {
+      throw new ChangeRefused('certbot is not installed on this server. Install it with "sudo apt install certbot" (Ubuntu/Debian), then try again. VNM does not install software for you.');
+    }
+    // Let's Encrypt must reach this server for every name, or issuance fails (and counts against rate limits).
+    const checks = await Promise.all(domains.map((d) => domainCheck(server, d)));
+    const bad = checks.filter((c) => c.status !== 'points-here');
+    if (bad.length) throw new ChangeRefused(`Let's Encrypt can't verify these names yet: ${bad.map((b) => b.message).join(' ')}`);
+    for (const c of checks) if (c.addresses.some((a) => !c.serverAddresses.includes(a))) warnings.push(`DNS: ${c.message}`);
+
+    const planA = planChange(analysis, { kind: 'add-acme-location', websiteId: w.id });
+    const a1 = planA.changes.length ? applyPlanInMemory(analysis, planA) : analysis;
+    const w1 = a1.model.websites.find((x) => x.enabled && x.name === w.name)!;
+    const live = `${config.letsencryptLive}/${certName}`;
+    const planB = planChange(a1, { kind: 'enable-https-config', websiteId: w1.id, certificate: `${live}/fullchain.pem`, key: `${live}/privkey.pem`, redirect: input.redirect, acme: true });
+    const certbot = [
+      'certonly', '--webroot', '-w', ACME_WEBROOT, '--cert-name', certName,
+      ...domains.flatMap((d) => ['-d', d]),
+      '--non-interactive', '--agree-tos', '--keep-until-expiring',
+      // Renewals must reload Nginx, or renewed certificates are never served.
+      '--deploy-hook', 'systemctl reload nginx',
+      ...(input.email ? ['-m', input.email] : ['--register-unsafely-without-email']),
+      ...(process.env.VNM_LE_STAGING ? ['--test-cert'] : []),
+    ];
+    phases = [
+      ...(planA.changes.length ? [{ title: 'Challenge location', files: planA.changes, expected: planA.expected, baseHashes: baseHashes(planA.changes) }] : []),
+      { title: 'Certificate', certbot, mkdirs: [{ path: ACME_WEBROOT, mode: '0755' as const }] },
+      { title: 'Enable HTTPS', files: planB.changes, expected: planB.expected, baseHashes: baseHashes(planB.changes) },
+    ];
+    summary = `Enable HTTPS for ${w.name} with Let's Encrypt (${domains.join(', ')})${input.redirect ? ', redirect HTTP → HTTPS' : ''}`;
+    if (!input.email) warnings.push('No email given: Let\'s Encrypt cannot warn you if renewal ever fails.');
+  } else {
+    if (!input.certificate || !input.privateKey) throw new ChangeRefused('Paste both the certificate and the private key.');
+    const cert = checkCustomCertificate(input.certificate, input.privateKey, domains);
+    if (cert.errors.length) throw new ChangeRefused(cert.errors.join(' '));
+    warnings.push(...cert.warnings);
+    const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+    const dir = `${config.sslDir}/${certName}/${stamp}`;
+    const planB = planChange(analysis, { kind: 'enable-https-config', websiteId: w.id, certificate: `${dir}/fullchain.pem`, key: `${dir}/privkey.pem`, redirect: input.redirect, acme: false });
+    const files: PlannedFile[] = [
+      { path: `${dir}/fullchain.pem`, before: null, after: cert.chain, nonConfig: true, mode: '0644' },
+      // The key is kept encrypted in VNM's database and never returned by the API.
+      { path: `${dir}/privkey.pem`, before: null, after: encrypt(cert.key), encrypted: true, nonConfig: true, mode: '0600' },
+      ...planB.changes,
+    ];
+    phases = [{ title: 'Enable HTTPS', files, expected: planB.expected, baseHashes: baseHashes(files), mkdirs: [{ path: dir, mode: '0700' }] }];
+    summary = `Enable HTTPS for ${w.name} with your certificate (${cert.issuer}, valid until ${cert.validTo.slice(0, 10)})${input.redirect ? ', redirect HTTP → HTTPS' : ''}`;
+  }
+
+  const allFiles = phases.flatMap((p) => p.files ?? []);
+  return Change.create({
+    serverId: server._id,
+    snapshotId: snap._id,
+    request: { kind: 'enable-https', websiteId: w.id, method: input.method, redirect: input.redirect },
+    summary,
+    diff: unifiedDiff(allFiles),
+    warnings,
+    files: allFiles,
+    expected: phases.at(-1)?.expected ?? [],
+    baseHashes: {},
+    phases,
+  });
+}
+
 /** FR-1402: restore = a new change that puts back the files a previous change modified, through the full pipeline. */
 export async function createRestore(server: ServerDoc, originalId: string) {
   const original = await Change.findById(originalId);
   if (!original || String(original.serverId) !== String(server._id)) throw new ChangeRefused('Change not found.');
-  if (!['applied', 'applied-with-warnings'].includes(original.status)) throw new ChangeRefused('Only applied changes can be restored.');
+  if (!['applied', 'applied-with-warnings', 'partially-applied'].includes(original.status)) throw new ChangeRefused('Only applied changes can be restored.');
   const snap = await latestSnapshot(server._id);
   if (!snap?.model) throw new NotReady('Run discovery first.');
 
   if ((original.request as { kind?: string })?.kind === 'service') throw new ChangeRefused('Nginx start/stop actions are not restored; use the Nginx controls instead.');
   const extra = (f: PlannedFile) => ({ ...(f.symlink ? { symlink: f.symlink } : {}), ...(f.linkOnly ? { linkOnly: true } : {}) });
-  const files: PlannedFile[] = (original.files as PlannedFile[]).map((f) => {
+  // Multi-step changes: undo only the config files of the steps that were applied, oldest "before" to newest "after".
+  const phases = (original.phases as Phase[] | undefined) ?? [];
+  const applied = phases.length ? phases.filter((p) => p.files).slice(0, original.appliedPhases ?? Infinity) : [];
+  const merged = new Map<string, PlannedFile>();
+  for (const f of (applied.length ? applied.flatMap((p) => p.files!) : (original.files as PlannedFile[])).filter((f) => !f.nonConfig)) {
+    const prev = merged.get(f.path);
+    merged.set(f.path, prev ? { ...f, before: prev.before } : f);
+  }
+  const files: PlannedFile[] = [...merged.values()].map((f) => {
     if (f.before === null) return { path: f.path, before: f.after, after: '', delete: true, ...extra(f) };
     if (f.delete) return { path: f.path, before: null, after: f.before, ...extra(f) };
     return { path: f.path, before: f.after, after: f.before };

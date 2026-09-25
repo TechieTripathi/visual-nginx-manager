@@ -20,7 +20,8 @@ export interface RunOptions {
 }
 
 /** Programs VNM may start. Anything else is refused before it reaches the server. */
-const ALLOWED = new Set(['sh', 'id', 'sudo', 'true', 'ps', 'ss', 'date', 'systemctl', 'ln', 'rm', 'mkdir', 'test', 'cat']);
+// certbot is only ever run as `certbot --version` or `certbot certonly --webroot …` (built in services.ts); never `--nginx`.
+const ALLOWED = new Set(['sh', 'id', 'sudo', 'true', 'ps', 'ss', 'date', 'systemctl', 'ln', 'rm', 'mkdir', 'test', 'cat', 'certbot']);
 const isNginxBinary = (p: string) => /^\/[\w./-]*\/nginx$/.test(p) || p === 'nginx';
 
 /** POSIX single-quote: the only way user or server data reaches a command line. */
@@ -48,6 +49,13 @@ export class Remote {
     const [prog, ...rest] = argv;
     if (!prog) throw new CommandRefused('empty command');
     if (!ALLOWED.has(prog) && !isNginxBinary(prog)) throw new CommandRefused(`command not allowed: ${prog}`);
+    if (prog === 'certbot') {
+      // D7/FR-903: only `certbot --version` or `certbot certonly --webroot …`; never the nginx plugin or custom hooks.
+      const ok =
+        (rest.length === 1 && rest[0] === '--version') ||
+        (rest[0] === 'certonly' && rest.includes('--webroot') && !rest.some((a) => /^--(nginx|apache|manual|standalone|pre-hook|post-hook|manual-auth-hook|manual-cleanup-hook|config|work-dir|logs-dir)/.test(a)));
+      if (!ok) throw new CommandRefused('certbot is only allowed as "certbot certonly --webroot"');
+    }
     if (prog === 'sh') {
       if (rest[0] !== '-c' || !KNOWN_SCRIPTS.has(rest[1] ?? '')) throw new CommandRefused('sh -c is only allowed with VNM scripts');
     }
