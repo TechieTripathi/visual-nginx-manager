@@ -5,7 +5,7 @@ import { encrypt } from './crypto.js';
 import { log, registerSecret } from './log.js';
 import { Change, Lock, publicServer, Server, Snapshot, type ServerDoc } from './models.js';
 import { changeEvents, runChange } from './pipeline.js';
-import { createChange, createRestore, latestSnapshot, NotReady, runDiscovery } from './services.js';
+import { createChange, createRestore, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
 import { checkPrivateKey, checkTcp, connect, HostKeyChanged, HostKeyUnknown, SshError } from './ssh/connection.js';
 import { CommandRefused } from './ssh/remote.js';
 import { closeSession, forgetServer, getSession, hasSudoPassword, setSudoPassword, targetFor } from './ssh/sessions.js';
@@ -222,6 +222,16 @@ api.get(
     const f = snap?.files.find((x) => x.path === path);
     if (!f) throw new HttpError(404, 'File not in the latest discovery.');
     res.json({ path: f.path, realPath: f.realPath, text: f.text, utf8: f.utf8 });
+  }),
+);
+
+/** FR-902: does this domain point to the server? Used live by the Add website form. */
+api.get(
+  '/servers/:id/dns',
+  h(async (req, res) => {
+    const s = await loadServer(String(req.params.id));
+    const domain = z.string().trim().min(1).max(253).parse(req.query.domain);
+    res.json(await domainCheck(s, domain));
   }),
 );
 

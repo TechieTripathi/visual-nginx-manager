@@ -115,7 +115,16 @@ export async function discover(remote: Remote): Promise<DiscoveryResult> {
   const sudo = remote.canWrite;
 
   const sys = (await remote.script('systemInfo')).stdout.toString().split('\n');
-  const system = { hostname: sys[0] ?? '', kernel: sys[1] ?? '', os: sys[2] ?? '', cpus: sys[3] ?? '', uptimeSeconds: sys[4] ?? '', memoryKb: sys[5] ?? '' };
+  const system = {
+    hostname: sys[0] ?? '',
+    kernel: sys[1] ?? '',
+    os: sys[2] ?? '',
+    cpus: sys[3] ?? '',
+    uptimeSeconds: sys[4] ?? '',
+    memoryKb: sys[5] ?? '',
+    /** The server's own IP addresses (`hostname -I`), used to check where domains point. */
+    addresses: (sys[6] ?? '').trim(),
+  };
 
   const listenersRes = await remote.run(['ss', sudo ? '-tlnpH' : '-tlnH'], { sudo });
   const listeners = parseListeners(listenersRes.stdout.toString());
