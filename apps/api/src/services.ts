@@ -1,4 +1,4 @@
-import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, isValidDomain, planChange, semanticDiff, type ChangeRequest } from '@vnm/nginx';
+import { ACME_WEBROOT, applyPlanInMemory, ChangeRefused, factsDiff, impactOf, isValidDomain, planChange, semanticDiff, type ChangeRequest } from '@vnm/nginx';
 import { checkCustomCertificate } from './certs.js';
 import { config } from './config.js';
 import { encrypt } from './crypto.js';
@@ -68,8 +68,8 @@ export async function createChange(server: ServerDoc, request: ChangeRequest) {
     const listening = (snap.ports as { port: number }[] | null)?.some((l) => l.port === target.port);
     if (['127.0.0.1', 'localhost', '[::1]'].includes(target.host) && !listening) warnings.push(`Nothing is currently listening on ${target.host}:${target.port}.`);
   }
-  // Deleting a live website needs its name typed on Apply (checked again by the API).
-  const confirmText = request.kind === 'delete-website' ? (analysis.model.websites.find((w) => w.id === request.websiteId)?.name ?? '') : undefined;
+  // Deleting a website needs its name typed, high-risk changes the server name (checked again by the API).
+  const confirmText = plan.confirmText === 'confirm' ? server.name : plan.confirmText;
   if (request.kind === 'create-reverse-proxy') {
     const dns = await domainCheck(server, request.domain);
     if (dns.status !== 'points-here') warnings.push(`DNS: ${dns.message}`);
@@ -86,6 +86,9 @@ export async function createChange(server: ServerDoc, request: ChangeRequest) {
     warnings,
     files,
     expected: plan.expected,
+    expectedFacts: plan.facts,
+    impact: plan.impact,
+    risk: plan.risk,
     baseHashes: baseHashes(files),
     ...(confirmText ? { confirmText } : {}),
   });
@@ -184,9 +187,9 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
       ...(process.env.VNM_LE_STAGING ? ['--test-cert'] : []),
     ];
     phases = [
-      ...(planA.changes.length ? [{ title: 'Challenge location', files: planA.changes, expected: planA.expected, baseHashes: baseHashes(planA.changes) }] : []),
+      ...(planA.changes.length ? [{ title: 'Challenge location', files: planA.changes, expected: planA.expected, expectedFacts: planA.facts, baseHashes: baseHashes(planA.changes) }] : []),
       { title: 'Certificate', certbot, mkdirs: [{ path: ACME_WEBROOT, mode: '0755' as const }] },
-      { title: 'Enable HTTPS', files: planB.changes, expected: planB.expected, baseHashes: baseHashes(planB.changes) },
+      { title: 'Enable HTTPS', files: planB.changes, expected: planB.expected, expectedFacts: planB.facts, baseHashes: baseHashes(planB.changes) },
     ];
     summary = `Enable HTTPS for ${w.name} with Let's Encrypt (${domains.join(', ')})${input.redirect ? ', redirect HTTP → HTTPS' : ''}`;
     if (!input.email) warnings.push('No email given: Let\'s Encrypt cannot warn you if renewal ever fails.');
@@ -204,7 +207,7 @@ export async function createHttpsChange(server: ServerDoc, input: HttpsInput) {
       { path: `${dir}/privkey.pem`, before: null, after: encrypt(cert.key), encrypted: true, nonConfig: true, mode: '0600' },
       ...planB.changes,
     ];
-    phases = [{ title: 'Enable HTTPS', files, expected: planB.expected, baseHashes: baseHashes(files), mkdirs: [{ path: dir, mode: '0700' }] }];
+    phases = [{ title: 'Enable HTTPS', files, expected: planB.expected, expectedFacts: planB.facts, baseHashes: baseHashes(files), mkdirs: [{ path: dir, mode: '0700' }] }];
     summary = `Enable HTTPS for ${w.name} with your certificate (${cert.issuer}, valid until ${cert.validTo.slice(0, 10)})${input.redirect ? ', redirect HTTP → HTTPS' : ''}`;
   }
 
@@ -264,6 +267,8 @@ export async function createRestore(server: ServerDoc, originalId: string) {
     warnings: [],
     files,
     expected: semanticDiff(before.model, after.model),
+    expectedFacts: factsDiff(before.config, after.config),
+    impact: impactOf(before.model, after.model, factsDiff(before.config, after.config)),
     baseHashes: baseHashes(files),
     restoreOf: original._id,
   });

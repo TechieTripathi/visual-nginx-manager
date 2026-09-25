@@ -1,0 +1,12 @@
+server {
+    listen 80;
+    server_name assets.example.com;
+    root /var/www/assets;
+    location / { try_files $uri =404; }
+    location ~* \.(css|js|png|jpg|svg|woff2)$ {
+        expires 30d;
+        add_header Cache-Control "public, immutable";
+    }
+    location = /favicon.ico { log_not_found off; access_log off; }
+    location ^~ /static/ { alias /var/www/static/; }
+}

@@ -1,0 +1,8 @@
+server {
+    listen 443 ssl http2 default_server;
+    listen [::]:443 ssl http2 default_server;
+    server_name main.example.com;
+    ssl_certificate /etc/ssl/main.crt;
+    ssl_certificate_key /etc/ssl/main.key;
+    location / { proxy_pass http://[::1]:8443; }
+}

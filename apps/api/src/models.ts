@@ -71,6 +71,11 @@ const changeSchema = new Schema(
     /** Planned file writes: path, before (null = new file), after, symlink. */
     files: Schema.Types.Mixed,
     expected: Schema.Types.Mixed,
+    /** Generic directive-level diff the change must produce (checked after writing). */
+    expectedFacts: Schema.Types.Mixed,
+    /** What else is affected (websites, pools, zones, scope) and the risk assessment. */
+    impact: Schema.Types.Mixed,
+    risk: Schema.Types.Mixed,
     /** SHA-256 of each file this change touches, taken when the preview was built (drift check). */
     baseHashes: Schema.Types.Mixed,
     status: { type: String, enum: ['previewed', 'running', 'applied', 'applied-with-warnings', 'partially-applied', 'failed', 'rolled-back', 'rollback-failed', 'cancelled'], default: 'previewed' },

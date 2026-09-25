@@ -1,0 +1,11 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/ok": "/etc/nginx/sites-available/ok",
+    "/etc/nginx/sites-enabled/bad": "/etc/nginx/sites-available/bad"
+  },
+  "expect": {
+    "parseErrors": 1,
+    "websites": 1
+  }
+}

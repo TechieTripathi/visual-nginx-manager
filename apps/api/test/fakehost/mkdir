@@ -1,0 +1,4 @@
+#!/bin/sh
+# Keep VNM's fixed ACME webroot inside the fake root; otherwise a normal mkdir.
+for a do shift; case "$a" in /var/www/vnm-acme*) a="$VNM_FAKE_ROOT$a" ;; esac; set -- "$@" "$a"; done
+exec /bin/mkdir "$@"

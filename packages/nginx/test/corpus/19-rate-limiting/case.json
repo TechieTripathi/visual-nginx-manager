@@ -1,0 +1,10 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {},
+  "expect": {
+    "websites": 1,
+    "rateUsers": {
+      "api_limit": 1
+    }
+  }
+}

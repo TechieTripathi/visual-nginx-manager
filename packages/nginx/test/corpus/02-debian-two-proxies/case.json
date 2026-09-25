@@ -1,0 +1,11 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/api": "/etc/nginx/sites-available/api",
+    "/etc/nginx/sites-enabled/app": "/etc/nginx/sites-available/app"
+  },
+  "expect": {
+    "websites": 3,
+    "enabled": 2
+  }
+}

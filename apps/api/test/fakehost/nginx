@@ -1,0 +1,23 @@
+#!/bin/sh
+# Fake nginx for tests only. State: $VNM_FAKE_ROOT/state.
+R=$VNM_FAKE_ROOT; S=$R/state; C=$R/etc/nginx
+case "$1" in
+  "") rm -f "$S/stopped"; m=$(cat "$S/mgen" 2>/dev/null || echo 0); echo $((m + 1)) > "$S/mgen"; echo start >> "$S/reloads" ;;
+  -V) echo "nginx version: nginx/1.24.0 (Ubuntu)" >&2; echo "configure arguments: --conf-path=$C/nginx.conf" >&2 ;;
+  -T) for f in "$C/nginx.conf" "$C"/conf.d/*.conf "$C"/sites-enabled/* "$C"/snippets/* "$C"/streams.d/*; do [ -f "$f" ] || continue; echo "# configuration file $f:"; cat "$f"; echo; done ;;
+  -t) if [ -f "$S/fail-test" ] && grep -RqF "$(cat "$S/fail-test")" "$C/"; then
+        echo "nginx: [emerg] invalid parameter in $C/sites-enabled/api.lab.test.conf:10" >&2
+        echo "nginx: configuration file $C/nginx.conf test failed" >&2; exit 1
+      fi
+      for p in $(grep -RhoE 'ssl_certificate(_key)? [^;]+' "$C/" 2>/dev/null | awk '{print $2}'); do
+        [ -f "$p" ] || { echo "nginx: [emerg] cannot load certificate \"$p\"" >&2; exit 1; }
+      done
+      echo "nginx: configuration file $C/nginx.conf test is successful" >&2 ;;
+  -s) case "$2" in
+        reload) echo reload >> "$S/reloads"; g=$(cat "$S/gen"); echo $((g + 1)) > "$S/gen"
+                if [ -f "$S/down" ]; then rm "$S/down"; elif [ -f "$S/break-on-reload" ]; then rm "$S/break-on-reload"; touch "$S/down"; fi ;;
+        quit) touch "$S/stopped" ;;
+        *) exit 1 ;;
+      esac ;;
+  *) exit 1 ;;
+esac

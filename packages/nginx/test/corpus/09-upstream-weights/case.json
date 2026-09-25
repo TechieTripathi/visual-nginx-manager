@@ -1,0 +1,10 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {},
+  "expect": {
+    "websites": 1,
+    "upstreamUsers": {
+      "app": 1
+    }
+  }
+}

@@ -159,12 +159,13 @@ server {
     expect(disabled.find((w) => w.isDefault)!.name).toBe('Default site');
   });
 
-  it('still flags real routing constructs it does not model', () => {
+  it('still flags real routing constructs it does not model, and recognises PHP', () => {
     const m = analyze({
       mainPath: '/n.conf',
-      files: [{ path: '/n.conf', text: 'http { server { server_name a.com; location ~ \\.php$ { fastcgi_pass unix:/run/php.sock; } } }' }],
+      files: [{ path: '/n.conf', text: 'http { server { server_name a.com; location /g { grpc_pass grpc://127.0.0.1:9000; } location ~ \\.php$ { fastcgi_pass unix:/run/php/php8.3-fpm.sock; } } }' }],
     }).model;
-    expect(m.servers[0]!.reasons.join()).toContain('unrecognized directive "fastcgi_pass"');
+    expect(m.servers[0]!.reasons.join()).toContain('unrecognized directive "grpc_pass"');
+    expect(m.servers[0]!.routes.find((r) => r.fastcgi)).toMatchObject({ type: 'php', fastcgi: 'unix:/run/php/php8.3-fpm.sock' });
   });
 });
 

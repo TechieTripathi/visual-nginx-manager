@@ -1,0 +1,6 @@
+server {
+    listen 80;
+    server_name example.com www.example.com example.net;
+    root /var/www/example;
+    location / { try_files $uri =404; }
+}

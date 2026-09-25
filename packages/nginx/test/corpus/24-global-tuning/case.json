@@ -1,0 +1,11 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {},
+  "expect": {
+    "websites": 1,
+    "global": {
+      "worker_connections": "4096",
+      "client_max_body_size": "20m"
+    }
+  }
+}

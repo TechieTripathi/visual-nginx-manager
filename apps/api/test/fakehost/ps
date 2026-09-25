@@ -1,0 +1,5 @@
+#!/bin/sh
+[ -f "$VNM_FAKE_ROOT/state/stopped" ] && exit 0
+g=$(cat "$VNM_FAKE_ROOT/state/gen"); m=$(cat "$VNM_FAKE_ROOT/state/mgen" 2>/dev/null || echo 0)
+echo "  $((100 + m * 1000))     1 nginx: master process /usr/sbin/nginx"
+echo "  $((200 + g))   $((100 + m * 1000)) nginx: worker process"

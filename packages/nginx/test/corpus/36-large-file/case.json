@@ -1,0 +1,9 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {},
+  "expect": {
+    "websites": 1,
+    "routes": 220,
+    "minLines": 1000
+  }
+}

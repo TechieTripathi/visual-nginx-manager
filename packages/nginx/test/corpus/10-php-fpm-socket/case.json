@@ -1,0 +1,10 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/wp": "/etc/nginx/sites-available/wp"
+  },
+  "expect": {
+    "websites": 1,
+    "php": 1
+  }
+}

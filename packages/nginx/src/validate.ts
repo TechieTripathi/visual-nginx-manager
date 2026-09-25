@@ -46,3 +46,29 @@ export function validateTarget(t: TargetInput): string[] {
 export function formatTarget(t: TargetInput, keepPath = ''): string {
   return `${t.scheme}://${t.host}:${t.port}${t.path ?? keepPath}`;
 }
+
+/** Absolute filesystem path with ordinary characters only, no "..". */
+export function isSafePath(p: string): boolean {
+  return /^\/[A-Za-z0-9._@+/-]*$/.test(p) && !p.split('/').includes('..');
+}
+
+/** http(s) URL for redirects; may end with $request_uri. */
+export function isValidRedirectUrl(u: string): boolean {
+  return /^https?:\/\/[A-Za-z0-9.-]+(:\d{1,5})?(\/[A-Za-z0-9._~/%-]*)?(\$request_uri)?$/.test(u);
+}
+
+/** Names for upstreams and zones: letters, digits, underscore. */
+export function isValidName(n: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9_]{0,40}$/.test(n);
+}
+
+/** PHP-FPM / FastCGI backend: "unix:/run/php/php8.3-fpm.sock" or "127.0.0.1:9000". */
+export function isValidFastcgi(t: string): boolean {
+  return (/^unix:\/[A-Za-z0-9._@+/-]+$/.test(t) && !t.includes('..')) || /^[A-Za-z0-9.-]+:\d{1,5}$/.test(t);
+}
+
+/** host:port for upstream members and stream targets ("127.0.0.1:3000", "[::1]:3000", "backend.local:80"). */
+export function isValidHostPort(t: string): boolean {
+  const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):(\d{1,5})$/.exec(t);
+  return !!m && isValidPort(Number(m[2])) && (m[1]!.startsWith('[') || isValidHost(m[1]!));
+}

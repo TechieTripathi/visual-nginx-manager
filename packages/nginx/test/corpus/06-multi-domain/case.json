@@ -1,0 +1,9 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/multi": "/etc/nginx/sites-available/multi"
+  },
+  "expect": {
+    "websites": 1
+  }
+}

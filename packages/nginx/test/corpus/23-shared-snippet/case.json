@@ -1,0 +1,11 @@
+{
+  "main": "/etc/nginx/nginx.conf",
+  "links": {
+    "/etc/nginx/sites-enabled/a": "/etc/nginx/sites-available/a",
+    "/etc/nginx/sites-enabled/b": "/etc/nginx/sites-available/b"
+  },
+  "expect": {
+    "websites": 2,
+    "partial": 2
+  }
+}
