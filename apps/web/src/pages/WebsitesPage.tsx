@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { TargetChange } from '../components/TargetForm';
 import { EmptyState, Modal, PageHeader, Panel, levelLabel, levelTone } from '../components/app';
 import { NotDiscovered } from './NotDiscovered';
+import { CertificateBadge } from './CertificatesPage';
 import { useServer } from './ServerLayout';
 
 const typeLabel = { reverse_proxy: 'Reverse proxy', static: 'Static', redirect: 'Redirect', php: 'PHP', other: 'Other' } as const;
@@ -85,7 +86,17 @@ export function WebsitesPage() {
                         </div>
                       ))}
                     </td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap">{w.https ? (w.httpToHttps ? 'Yes + redirect' : 'Yes') : 'No'}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">
+                      {w.https ? (w.httpToHttps ? 'Yes + redirect' : 'Yes') : 'No'}
+                      {(() => {
+                        const cert = snap.certificates.find((c) => c.websites.some((x) => x.id === w.id));
+                        return cert && (cert.state !== 'ok' || cert.expiry?.level !== 'valid') ? (
+                          <div className="mt-0.5">
+                            <CertificateBadge cert={cert} />
+                          </div>
+                        ) : null;
+                      })()}
+                    </td>
                     <td className="py-2.5 pr-3">
                       <Badge variant={w.enabled ? 'success' : 'muted'}>{w.enabled ? 'Enabled' : 'Disabled'}</Badge>
                     </td>

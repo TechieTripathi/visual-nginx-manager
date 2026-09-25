@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { FileTextIcon, GlobeIcon, HistoryIcon, LayoutDashboardIcon, PlugIcon, PlusIcon, ServerIcon, type LucideIcon } from 'lucide-react';
+import { FileTextIcon, GlobeIcon, HistoryIcon, LayoutDashboardIcon, PlugIcon, PlusIcon, ScrollTextIcon, ServerIcon, ShieldCheckIcon, type LucideIcon } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useMatch, useSearchParams } from 'react-router';
 import { api, type ServerInfo, type SnapshotInfo } from '@/api';
@@ -29,6 +29,8 @@ import { ServerSwitcher } from './ServerSwitcher';
 const sections: { path: string; label: string; icon: LucideIcon }[] = [
   { path: '', label: 'Overview', icon: LayoutDashboardIcon },
   { path: '/websites', label: 'Websites', icon: GlobeIcon },
+  { path: '/certificates', label: 'Certificates', icon: ShieldCheckIcon },
+  { path: '/logs', label: 'Logs', icon: ScrollTextIcon },
   { path: '/files', label: 'Config files', icon: FileTextIcon },
   { path: '/history', label: 'History', icon: HistoryIcon },
   { path: '/connection', label: 'Connection', icon: PlugIcon },

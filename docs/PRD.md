@@ -6,7 +6,7 @@
 |---|---|
 | Product | Visual Nginx Manager (working name; slug `vnm`) |
 | Document status | Baseline for development |
-| Version | 1.4 |
+| Version | 1.5 |
 | Date | 25 Sep 2026 |
 | Owner | Vishnu Tripathi (Product Owner) |
 | Delivery method | Agile / Scrum, 1-week sprints (Section 16) |
@@ -29,6 +29,7 @@
 | 1.2 | 25 Sep 2026 | New **FR-804 Domain DNS check**: when adding a website, show whether the domain's A/AAAA records point to this server, and which nameservers (and provider) manage its DNS, including self-hosted DNS on the VPS. Read-only; clarifies the "DNS management" non-goal (7.2). FR-902 now reuses FR-804. Added to Lean MVP scope (0.2). |
 | 1.3 | 25 Sep 2026 | Operator decision: **Stop and Start Nginx** are now offered (FR-1302), with typed confirmation for Stop and Restart; `nginx -t` runs before anything that loads config. **Whole-file website actions** (FR-805): enable, disable and delete work on Partially managed websites too, because they add or remove whole files or links and never edit lines. **Remove route** added to the Lean MVP. Stopping Nginx removed from the non-goals (7.2). |
 | 1.4 | 25 Sep 2026 | **HTTPS in the Lean MVP**: Let's Encrypt as a 3-step compound change (FR-903/906) and **own certificate upload** (new FR-907). New change status "partially applied". Backend protocol in "Change target" relabelled so it is not confused with website HTTPS. |
+| 1.5 | 25 Sep 2026 | Milestone 3 (read-only): **environment detection** (FR-404: native / Docker / hosting panel / "do not edit" owner; writes refused server-side), **certificates** (FR-408/409, US-704: metadata, coverage, renewal, expiry alerts at ≤30/14/3 days) and the **logs viewer** (FR-1201–1203: per-site sources, parsed formats, search, rotated file, 10 MB download, live tail). Engine from Milestone 1 (effective values, facts diff, impact, risk, 39-case corpus). |
 
 ---
 
@@ -61,8 +62,11 @@ Before the full plan in Section 16, we build a small **working MVP** that proves
 - **Nginx controls:** reload, restart, start, stop (FR-1301/1302).
 - **Enable HTTPS** on an HTTP-only website: Let's Encrypt, fully automatic (FR-902/903/906), or the operator's own certificate (FR-907); optional HTTP → HTTPS redirect.
 - Audit history with restore.
+- **Environment detection (FR-404):** Docker- or panel-managed Nginx, or files marked "do not edit", make VNM read-only on that server. Enforced when a change is created and again at Apply.
+- **Certificates (FR-408/409, US-704):** every certificate the configuration uses, with names, issuer, validity, renewal method and site coverage. Expiry alerts at ≤ 30, ≤ 14 and ≤ 3 days. Private keys are never read.
+- **Logs (FR-1201–1203):** access and error logs per site, parsed with the configured `log_format`; server-side fixed-string search; previous rotated file; download (last 10 MB); live tail (at most 3 per server, 30 minutes each). Only files the configuration writes to can be opened.
 
-**Out (later, per Sections 10–16):** helper script, logs viewer, topology graph, app detection, file-walk mode, operator accounts (VNM binds to 127.0.0.1 only), Advanced Mode editing.
+**Out (later, per Sections 10–16):** helper script, topology graph, app detection, file-walk mode, operator accounts (VNM binds to 127.0.0.1 only), Advanced Mode editing.
 
 ## 0.3 Non-negotiable even in the MVP
 - Never reload Nginx when `nginx -t` fails.

@@ -50,6 +50,8 @@ apps/web         React 19 + Vite + Tailwind v4 + shadcn/ui + TanStack Query + Re
 - Values written into Nginx config must pass `packages/nginx/src/validate.ts`.
 - Never reload when `nginx -t` fails. Never run `certbot --nginx`: only `certbot --version` or `certbot certonly --webroot`.
 - Credentials are encrypted at rest (`crypto.ts`, master key file outside MongoDB), never returned by the API, and never logged. Log through `log.ts`, which redacts registered secrets. The sudo password lives in memory only (`ssh/sessions.ts`).
+- FR-404: `environment.ts#classifyEnvironment` decides whether VNM may modify a server; `services.ts#assertModifiable` enforces it for every change (and `/changes/:id/apply` re-checks). New write paths must call it.
+- Logs and certificates are read-only views (`observe.ts`). Log reads only accept paths from the snapshot's `logs` list; certificate discovery reads only `ssl_certificate` files and drops any content containing a private key. Live tail uses `Remote.stream` (stdin kept open; the script stops on EOF).
 - The API has no login. `app.ts` checks the Host header, and state-changing requests need the `x-vnm-request: 1` header (the web `api.ts` client sends it). Keep both when adding routes.
 - Use a non-production VM for manual testing. Never use or ask for real production credentials.
 

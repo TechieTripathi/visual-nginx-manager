@@ -4,6 +4,7 @@ import { Outlet, useOutletContext, useParams } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { api, type ServerInfo, type SnapshotInfo, type TestResult } from '../api';
+import { EnvironmentBanner } from '../components/EnvironmentBanner';
 import { WorkTargetProvider } from '../components/WorkTarget';
 import { ErrorText, privilegeLabel, ServerAvatar } from '../components/app';
 
@@ -99,6 +100,7 @@ export function ServerLayout() {
         </div>
       </header>
       <ErrorText error={discover.error} />
+      <EnvironmentBanner env={snap?.environment} />
       <WorkTargetProvider value={{ server: { id: s.id, name: s.name, host: s.host } }}>
         <Outlet context={ctx} />
       </WorkTargetProvider>

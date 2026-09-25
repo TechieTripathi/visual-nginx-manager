@@ -126,7 +126,16 @@ Check the result from your laptop:
 curl -H 'Host: api.example.test' http://<server-ip>/
 ```
 
-### 3.5 Undo
+### 3.5 Certificates, logs and read-only servers
+
+- **Certificates** (sidebar): each certificate your sites use, with names, issuer, expiry (days left), renewal (e.g. "certbot (systemd timer)") and which sites it covers. Certificates expiring within 30 days also appear on the Overview and in the Websites list. VNM never reads private keys.
+- **Logs** (sidebar): pick an access or error log, then:
+  - **Recent:** the last 200/1,000/5,000 lines, with search (done on the server) and the previous rotated file (`.1`).
+  - **Live:** new lines as they arrive, with pause and clear.
+  - Filter by status (2xx–5xx), error level or time; **Download** gives the last 10 MB.
+- **Read-only servers:** if VNM sees that Nginx is managed by Docker, a hosting panel (cPanel, Plesk, CloudPanel, aaPanel, …) or another tool ("do not edit" comments), it shows a banner and refuses changes. It still shows the configuration, certificates and logs.
+
+### 3.6 Undo
 
 **History** tab, then **Restore** on an applied change. The restore is itself a new change, with its own preview and the full safety pipeline.
 
