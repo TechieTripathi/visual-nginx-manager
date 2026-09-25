@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { TargetChange } from '../components/TargetForm';
 import { EmptyState, Modal, PageHeader, Panel, levelLabel, levelTone } from '../components/app';
 import { NotDiscovered } from './NotDiscovered';
-import { CertificateBadge } from './CertificatesPage';
+import { CertificateBadge } from '../components/CertificateBadge';
 import { useServer } from './ServerLayout';
 
 const typeLabel = { reverse_proxy: 'Reverse proxy', static: 'Static', redirect: 'Redirect', php: 'PHP', other: 'Other' } as const;

@@ -6,7 +6,7 @@
 |---|---|
 | Product | Visual Nginx Manager (working name; slug `vnm`) |
 | Document status | Baseline for development |
-| Version | 1.5 |
+| Version | 1.6 |
 | Date | 25 Sep 2026 |
 | Owner | Vishnu Tripathi (Product Owner) |
 | Delivery method | Agile / Scrum, 1-week sprints (Section 16) |
@@ -30,6 +30,7 @@
 | 1.3 | 25 Sep 2026 | Operator decision: **Stop and Start Nginx** are now offered (FR-1302), with typed confirmation for Stop and Restart; `nginx -t` runs before anything that loads config. **Whole-file website actions** (FR-805): enable, disable and delete work on Partially managed websites too, because they add or remove whole files or links and never edit lines. **Remove route** added to the Lean MVP. Stopping Nginx removed from the non-goals (7.2). |
 | 1.4 | 25 Sep 2026 | **HTTPS in the Lean MVP**: Let's Encrypt as a 3-step compound change (FR-903/906) and **own certificate upload** (new FR-907). New change status "partially applied". Backend protocol in "Change target" relabelled so it is not confused with website HTTPS. |
 | 1.5 | 25 Sep 2026 | Milestone 3 (read-only): **environment detection** (FR-404: native / Docker / hosting panel / "do not edit" owner; writes refused server-side), **certificates** (FR-408/409, US-704: metadata, coverage, renewal, expiry alerts at ≤30/14/3 days) and the **logs viewer** (FR-1201–1203: per-site sources, parsed formats, search, rotated file, 10 MB download, live tail). Engine from Milestone 1 (effective values, facts diff, impact, risk, 39-case corpus). |
+| 1.6 | 25 Sep 2026 | **Own certificates completed** (FR-907): replace the certificate of a site that already has HTTPS (renewals), reuse a certificate already on the server (key path taken only from the configuration), upload a password-protected **.pfx/.p12**. HTTPS scope widened to websites with several server blocks and any TCP port (Let's Encrypt still needs port 80). |
 
 ---
 
@@ -61,6 +62,7 @@ Before the full plan in Section 16, we build a small **working MVP** that proves
 - **Website and route actions:** enable, disable, delete a website (whole files/links only, FR-805); remove a route.
 - **Nginx controls:** reload, restart, start, stop (FR-1301/1302).
 - **Enable HTTPS** on an HTTP-only website: Let's Encrypt, fully automatic (FR-902/903/906), or the operator's own certificate (FR-907); optional HTTP → HTTPS redirect.
+- **Replace certificate** on a website that already has HTTPS (FR-907): upload PEM or .pfx/.p12, or pick a certificate already on the server.
 - Audit history with restore.
 - **Environment detection (FR-404):** Docker- or panel-managed Nginx, or files marked "do not edit", make VNM read-only on that server. Enforced when a change is created and again at Apply.
 - **Certificates (FR-408/409, US-704):** every certificate the configuration uses, with names, issuer, validity, renewal method and site coverage. Expiry alerts at ≤ 30, ≤ 14 and ≤ 3 days. Private keys are never read.
@@ -621,8 +623,11 @@ certbot certonly --webroot -w /var/www/vnm-acme -d <domain> \
 - Written to `/etc/ssl/vnm/<name>/<timestamp>/fullchain.pem` (0644) and `privkey.pem` (0600) in a 0700 directory, through the change pipeline. `nginx -t` then proves Nginx can load them.
 - The private key is never returned by the API, never shown in diffs, never logged, and is stored in the change record only encrypted with the master key (11.5).
 - Renewal is the operator's job; expiry alerts (US-704) apply.
+- **Formats:** PEM (pasted or loaded from files), or a **.pfx/.p12** bundle plus its password. The bundle is converted to PEM on the VNM host, in memory; the password is used once and never stored or logged. The served chain is the leaf followed by its intermediates (a root CA in the bundle is left out).
+- **A certificate already on the server:** any valid certificate from the latest discovery (e.g. a wildcard used by another site). Its private-key path is taken **only from the configuration** (a block that already pairs them) or from certbot's layout (`live/<name>/privkey.pem`), never from user input. Nothing is uploaded. Warnings for names not covered and for certificates expiring within 30 days.
+- **Replace certificate:** on a website that already has HTTPS, only the arguments of `ssl_certificate` / `ssl_certificate_key` change in each of its TLS server blocks; comments (e.g. `# managed by Certbot`) and everything else are kept. A certificate inherited from `http {}` gets a server-level override, so other sites keep theirs. A certificate set in a shared snippet is refused. The intent check allows only certificate directives of that website to change. New files go into a fresh directory, so the files in use are never overwritten; the old files stay on disk. Replacing a Let's Encrypt certificate warns that certbot keeps renewing the old one. Switching an HTTPS site to Let's Encrypt is not supported yet.
 
-**Lean MVP scope for HTTPS:** only an enabled, HTTP-only website with a single server block listening on port 80 (not the catch-all default site). Anything else is refused with a reason. When the redirect is chosen, the block moves to 443, and a new port-80 block redirects, keeping the ACME location. Otherwise `listen 443 ssl` is added and HTTP stays available. If certbot fails, the first step (the challenge location) stays applied and the change is reported as **partially applied**; Restore undoes it.
+**Scope for enabling HTTPS:** an enabled website (not the catch-all default site) whose serving server blocks all lack TLS; every one of them is changed. Blocks may listen on any TCP port (not unix sockets or `proxy_protocol`). A site that is already partly HTTPS is refused (use Replace certificate), and so are two blocks that would answer the same name on 443. When the redirect is chosen, each block moves to 443 (`addr:port` → `addr:443 ssl`) and a new block on its old ports redirects, keeping the ACME location on port 80. Otherwise `listen 443 ssl` is added and HTTP stays available. Let's Encrypt needs at least one block on port 80. If certbot fails, the first step (the challenge location) stays applied and the change is reported as **partially applied**; Restore undoes it.
 
 **FR-905** Out of scope: wildcard certificates, DNS-01, non-certbot ACME clients for issuance (existing certificates from any issuer are still displayed and attachable).
 

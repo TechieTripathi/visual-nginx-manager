@@ -1,50 +1,97 @@
 /**
- * Enabling HTTPS on an HTTP-only website (FR-903, FR-906): edits are inserted or replace listen
- * arguments only; every other byte of the file is kept.
+ * HTTPS for a website (FR-903, FR-906, FR-907): enabling it on the site's HTTP server blocks, and
+ * replacing the certificate of a site that already has it. Edits are inserted or replace arguments
+ * only; every other byte of the files is kept.
  */
 import type { ENode } from './config.js';
-import { applyEdits, ChangeRefused, type Analysis, type ChangePlan, type Edit } from './changes.js';
-import type { ServerBlock, Website } from './model.js';
+import { applyEdits, ChangeRefused, type Analysis, type ChangePlan, type Edit, type FileChange } from './changes.js';
+import { EditSet } from './edits.js';
+import { within, type FactChange } from './facts.js';
+import type { Listen, NginxModel, ServerBlock, Website } from './model.js';
 import { lineIndent, newlineOf } from './parse.js';
 
 /** Shared webroot for Let's Encrypt HTTP-01 challenges, for every website (static or proxied). */
 export const ACME_WEBROOT = '/var/www/vnm-acme';
 export const ACME_PATH = '/.well-known/acme-challenge/';
+/** Certificates issued by certbot live here; certbot renews them on its own. */
+export const LETSENCRYPT_LIVE = '/etc/letsencrypt/live/';
 
 const SAFE_FILE_PATH = /^\/[A-Za-z0-9._@+/-]+$/;
 
-interface Target {
-  website: Website;
+interface Block {
   server: ServerBlock;
   node: ENode;
-  text: string;
+  /** Config path of the file holding the block (as loaded), and the real file on disk. */
+  file: string;
   realPath: string;
+  text: string;
   indent: string;
   childIndent: string;
   nl: string;
 }
 
-/** The one HTTP-only server block VNM can safely add HTTPS to. */
-function httpOnlySite(a: Analysis, websiteId: string): Target {
-  const website = a.model.websites.find((w) => w.id === websiteId);
-  if (!website) throw new ChangeRefused('Website not found. The configuration may have changed; refresh and try again.');
-  if (!website.enabled) throw new ChangeRefused(`${website.name} is disabled. Enable it before adding HTTPS.`);
-  if (website.https) throw new ChangeRefused(`${website.name} already has HTTPS.`);
-  if (website.isDefault) throw new ChangeRefused('The default (catch-all) site has no domain name to put on a certificate.');
-  const servers = a.model.servers.filter((s) => website.serverIds.includes(s.id));
-  if (servers.length !== 1) throw new ChangeRefused(`${website.name} is made of ${servers.length} server blocks. VNM adds HTTPS only to a single HTTP server block; change this one by hand.`);
-  const server = servers[0]!;
-  if (server.managementLevel === 'readonly') throw new ChangeRefused(`${website.name} is read-only: ${server.reasons.join(', ')}.`);
-  if (server.type === 'redirect') throw new ChangeRefused(`${website.name} only redirects elsewhere; add HTTPS on the site it redirects to.`);
-  const bad = server.listen.find((l) => l.unix || l.ssl || l.port !== 80 || l.proxyProtocol);
-  if (bad) throw new ChangeRefused(`${website.name} listens on "${bad.raw}". VNM adds HTTPS only to sites that listen on port 80.`);
+interface Site {
+  website: Website;
+  /** Blocks that serve the site without TLS (redirect-only blocks are left out). */
+  http: Block[];
+  /** Blocks with a TLS listen (redirect-only ones included: they present a certificate too). */
+  https: Block[];
+}
 
+const hasSsl = (s: ServerBlock) => s.listen.some((l) => l.ssl);
+
+function blockOf(a: Analysis, server: ServerBlock): Block {
   const node = a.refs.servers.get(server.id)!;
   const file = a.config.files.get(node.file)!;
   const indent = lineIndent(file.text, node.d.start);
   const first = node.children.find((c) => c.file === node.file);
   const childIndent = first ? lineIndent(file.text, first.d.start) : indent + '    ';
-  return { website, server, node, text: file.text, realPath: file.realPath, indent, childIndent, nl: newlineOf(file.text) };
+  return { server, node, file: node.file, realPath: file.realPath, text: file.text, indent, childIndent, nl: newlineOf(file.text) };
+}
+
+/** The website's enabled server blocks that VNM can safely change for HTTPS, split by TLS. */
+function siteOf(a: Analysis, websiteId: string): Site {
+  const website = a.model.websites.find((w) => w.id === websiteId);
+  if (!website) throw new ChangeRefused('Website not found. The configuration may have changed; refresh and try again.');
+  if (!website.enabled) throw new ChangeRefused(`${website.name} is disabled. Enable it before changing HTTPS.`);
+  if (website.isDefault) throw new ChangeRefused('The default (catch-all) site has no domain name to put on a certificate.');
+  const servers = a.model.servers.filter((s) => s.enabled && website.serverIds.includes(s.id));
+  const http: Block[] = [];
+  const https: Block[] = [];
+  for (const s of servers) {
+    const serving = s.type !== 'redirect';
+    if (!serving && !hasSsl(s)) continue;
+    if (s.managementLevel === 'readonly') throw new ChangeRefused(`${website.name} is read-only: ${s.reasons.join(', ')}.`);
+    const bad = s.listen.find((l) => l.unix || l.proxyProtocol);
+    if (bad) throw new ChangeRefused(`${website.name} listens on "${bad.raw}". VNM changes HTTPS only for sites that listen on TCP ports without proxy_protocol.`);
+    (hasSsl(s) ? https : http).push(blockOf(a, s));
+  }
+  if (http.length === 0 && https.length === 0) throw new ChangeRefused(`${website.name} only redirects elsewhere; add HTTPS on the site it redirects to.`);
+  return { website, http, https };
+}
+
+/** The site's HTTP blocks, for enabling HTTPS (refuses sites that already have some). */
+function httpOnlySite(a: Analysis, websiteId: string): Site {
+  const site = siteOf(a, websiteId);
+  const name = site.website.name;
+  if (site.https.length && !site.http.length) throw new ChangeRefused(`${name} already has HTTPS.`);
+  if (site.https.length) {
+    throw new ChangeRefused(`${name} is already partly HTTPS (${site.https.length} of its server blocks use a certificate). Use Replace certificate, or finish the rest by hand.`);
+  }
+  return site;
+}
+
+/** Collects splice edits per file. */
+class FileEdits {
+  private files = new Map<string, { block: Block; edits: Edit[] }>();
+  add(b: Block, e: Edit) {
+    const f = this.files.get(b.file) ?? { block: b, edits: [] };
+    f.edits.push(e);
+    this.files.set(b.file, f);
+  }
+  changes(): FileChange[] {
+    return [...this.files.values()].map(({ block, edits }) => ({ path: block.realPath, before: block.text, after: applyEdits(block.text, edits) }));
+  }
 }
 
 /** Offset of the start of the line after `offset`. */
@@ -54,13 +101,13 @@ const nextLine = (text: string, offset: number) => {
 };
 
 /** Where to insert a new directive at the end of a block: before a `}` that sits on its own line. */
-function beforeClose(t: Target, close: number): { at: number; prefix: string } {
-  const lineStart = t.text.lastIndexOf('\n', close - 1) + 1;
-  return /^[ \t]*$/.test(t.text.slice(lineStart, close)) ? { at: lineStart, prefix: '' } : { at: close, prefix: t.nl };
+function beforeClose(b: Block, close: number): { at: number; prefix: string } {
+  const lineStart = b.text.lastIndexOf('\n', close - 1) + 1;
+  return /^[ \t]*$/.test(b.text.slice(lineStart, close)) ? { at: lineStart, prefix: '' } : { at: close, prefix: b.nl };
 }
 
-function unitOf(t: Target): string {
-  return t.childIndent.startsWith(t.indent) && t.childIndent.length > t.indent.length ? t.childIndent.slice(t.indent.length) : '    ';
+function unitOf(b: Block): string {
+  return b.childIndent.startsWith(b.indent) && b.childIndent.length > b.indent.length ? b.childIndent.slice(b.indent.length) : '    ';
 }
 
 function acmeBlock(ind: string, unit: string, nl: string): string {
@@ -68,75 +115,234 @@ function acmeBlock(ind: string, unit: string, nl: string): string {
 }
 
 const hasAcme = (s: ServerBlock) => s.routes.some((r) => r.path === ACME_PATH);
+const onPort80 = (s: ServerBlock) => s.listen.some((l) => (l.port ?? 80) === 80);
 
-/** Step 1 of Let's Encrypt: serve challenge files from the shared webroot. Returns null if already there. */
+/**
+ * Step 1 of Let's Encrypt: serve challenge files from the shared webroot in every block that
+ * answers on port 80. Returns null if they all do already.
+ */
 export function planAcmeLocation(a: Analysis, websiteId: string): ChangePlan | null {
-  const t = httpOnlySite(a, websiteId);
-  if (hasAcme(t.server)) return null;
-  const { at, prefix } = beforeClose(t, t.node.d.blockClose!);
-  const insert = `${prefix}${acmeBlock(t.childIndent, unitOf(t), t.nl)}`;
-  return {
-    summary: `${t.website.name}: serve Let's Encrypt challenges from ${ACME_WEBROOT}`,
-    changes: [{ path: t.realPath, before: t.text, after: applyEdits(t.text, [{ start: at, end: at, text: insert }]) }],
-    expected: [],
-    warnings: [],
-  };
+  const site = httpOnlySite(a, websiteId);
+  const targets = site.http.filter((b) => onPort80(b.server));
+  if (!targets.length) {
+    const ports = [...new Set(site.http.flatMap((b) => b.server.listen.map((l) => l.port)))].join(', ');
+    throw new ChangeRefused(`${site.website.name} listens on port ${ports}, but Let's Encrypt checks domains on port 80. Use your own certificate instead.`);
+  }
+  const edits = new FileEdits();
+  for (const b of targets.filter((b) => !hasAcme(b.server))) {
+    const { at, prefix } = beforeClose(b, b.node.d.blockClose!);
+    edits.add(b, { start: at, end: at, text: `${prefix}${acmeBlock(b.childIndent, unitOf(b), b.nl)}` });
+  }
+  const changes = edits.changes();
+  if (!changes.length) return null;
+  return { summary: `${site.website.name}: serve Let's Encrypt challenges from ${ACME_WEBROOT}`, changes, expected: [], warnings: [] };
 }
 
 export interface HttpsConfigInput {
   websiteId: string;
   certificate: string;
   key: string;
-  /** Redirect HTTP to HTTPS (a new port-80 block that only redirects). */
+  /** Redirect HTTP to HTTPS (a new block on the old ports that only redirects). */
   redirect: boolean;
   /** Keep the ACME challenge location in the redirect block (needed for Let's Encrypt renewals). */
   acme: boolean;
 }
 
-/** Step 3: listen on 443 with the certificate; optionally move port 80 into a redirect-only block. */
-export function planHttpsConfig(a: Analysis, input: HttpsConfigInput): ChangePlan {
-  for (const p of [input.certificate, input.key]) {
+function checkPaths(...paths: string[]) {
+  for (const p of paths) {
     if (!SAFE_FILE_PATH.test(p) || p.includes('..')) throw new ChangeRefused(`Unsafe certificate path "${p}".`);
   }
-  const t = httpOnlySite(a, input.websiteId);
-  const listens = t.node.children.filter((c) => c.d.name === 'listen' && c.file === t.node.file);
-  if (listens.length === 0) throw new ChangeRefused(`${t.website.name} has no explicit "listen" directive. Add "listen 80;" by hand first.`);
-  const edits: Edit[] = [];
-  const { childIndent: ind, nl } = t;
+}
 
-  if (input.redirect) {
-    // The existing block moves to 443: rewrite only the address:port argument of each listen.
-    for (const l of listens) {
-      const addr = l.d.argTokens[0]!;
-      const next = /^\d+$/.test(addr.value) ? '443' : addr.value.endsWith(':80') ? addr.value.slice(0, -3) + ':443' : `${addr.value}:443`;
-      edits.push({ start: addr.start, end: addr.end, text: l.d.args.includes('ssl') ? next : `${next} ssl` });
+/** `80` → `443`, `10.0.0.1:8080` → `10.0.0.1:443`, `[::]:80` → `[::]:443`, `10.0.0.1` → `10.0.0.1:443`. */
+export function to443(address: string): string {
+  if (/^\d+$/.test(address)) return '443';
+  const m = /^(.*):(\d+)$/.exec(address);
+  if (m && !m[1]!.endsWith(':')) return `${m[1]}:443`;
+  return `${address}:443`;
+}
+
+/** Where a block ends up answering on 443, for spotting two blocks that would claim the same name. */
+function tlsAddress(l: Listen): string {
+  if (l.ipv6) return l.address && l.address !== '[::]' && l.address !== '::' ? `${l.address}:443` : '[::]:443';
+  return l.address && l.address !== '*' && l.address !== '0.0.0.0' ? `${l.address}:443` : '*:443';
+}
+
+/** Sets `name value` in a block: replaces its own directive, or queues an insert (returned text). */
+function setOwn(edits: FileEdits, b: Block, name: string, value: string): string {
+  const mine = b.node.children.filter((c) => c.d.name === name && c.d.block === undefined);
+  if (!mine.length) return `${b.childIndent}${name} ${value};${b.nl}`;
+  const foreign = mine.find((c) => c.file !== b.file);
+  if (foreign) throw new ChangeRefused(`"${name}" for ${b.server.domains[0] ?? 'this site'} is set in the shared file ${foreign.file}, which other sites may use. Change it there first.`);
+  if (mine.length > 1) throw new ChangeRefused(`${b.server.domains[0] ?? 'This site'} already lists ${mine.length} "${name}" lines; change them by hand.`);
+  const t = mine[0]!.d.argTokens;
+  edits.add(b, { start: t[0]!.start, end: t.at(-1)!.end, text: value });
+  return '';
+}
+
+/**
+ * Step 3: every HTTP block of the site listens on 443 with the certificate. With `redirect`, the
+ * block moves to 443 and a new block on its old ports only redirects; otherwise it keeps its ports
+ * and gains 443.
+ */
+export function planHttpsConfig(a: Analysis, input: HttpsConfigInput): ChangePlan {
+  checkPaths(input.certificate, input.key);
+  const site = httpOnlySite(a, input.websiteId);
+  const edits = new FileEdits();
+  const warnings: string[] = [];
+  const claimed = new Map<string, string>();
+
+  for (const b of site.http) {
+    const listens = b.node.children.filter((c) => c.d.name === 'listen' && c.file === b.file);
+    const label = b.server.domains[0] ?? site.website.name;
+    if (listens.length === 0 || listens.length !== b.server.listen.length) {
+      throw new ChangeRefused(`The ${label} server block has no "listen" directive of its own. Add "listen 80;" to it by hand first.`);
+    }
+    for (const l of b.server.listen) {
+      for (const d of b.server.domains) {
+        const key = `${tlsAddress(l)} ${d}`;
+        const other = claimed.get(key);
+        if (other && other !== b.server.id) throw new ChangeRefused(`Two server blocks of ${site.website.name} would both answer ${d} on port 443. Merge them by hand first.`);
+        claimed.set(key, b.server.id);
+      }
+    }
+    const odd = [...new Set(b.server.listen.map((l) => l.port ?? 80).filter((p) => p !== 80))];
+    if (odd.length) {
+      warnings.push(
+        input.redirect
+          ? `${label}: HTTP on port ${odd.join(', ')} will redirect to HTTPS on the standard port 443.`
+          : `${label}: HTTPS is added on port 443; port ${odd.join(', ')} keeps serving plain HTTP.`,
+      );
+    }
+
+    if (input.redirect) {
+      // The block moves to 443: rewrite only the address:port argument of each listen.
+      for (const l of listens) {
+        const addr = l.d.argTokens[0]!;
+        edits.add(b, { start: addr.start, end: addr.end, text: `${to443(addr.value)} ssl` });
+      }
+    }
+    const last = listens[listens.length - 1]!;
+    const at = nextLine(b.text, last.d.end);
+    const ind = b.childIndent;
+    const extraListens = input.redirect
+      ? ''
+      : listens.map((l) => `${ind}listen ${l.d.args[0]!.startsWith('[') ? '[::]:443' : '443'} ssl;${b.nl}`).filter((v, i, all) => all.indexOf(v) === i).join('');
+    const certLines = setOwn(edits, b, 'ssl_certificate', input.certificate) + setOwn(edits, b, 'ssl_certificate_key', input.key);
+    edits.add(b, { start: at, end: at, text: extraListens + certLines });
+
+    if (input.redirect) {
+      const unit = unitOf(b);
+      const names = b.server.domains.filter((d) => d !== '_' && d !== '').join(' ');
+      const block =
+        `${b.nl}${b.indent}server {${b.nl}` +
+        listens.map((l) => `${b.indent}${unit}listen ${l.d.args.filter((x) => x !== 'ssl').join(' ')};${b.nl}`).join('') +
+        `${b.indent}${unit}server_name ${names};${b.nl}` +
+        (input.acme && onPort80(b.server) ? acmeBlock(b.indent + unit, unit, b.nl) : '') +
+        `${b.indent}${unit}location / {${b.nl}${b.indent}${unit}${unit}return 301 https://$host$request_uri;${b.nl}${b.indent}${unit}}${b.nl}` +
+        `${b.indent}}${b.nl}`;
+      const end = nextLine(b.text, b.node.d.end);
+      edits.add(b, { start: end, end, text: block });
     }
   }
-  const last = listens[listens.length - 1]!;
-  const at = nextLine(t.text, last.d.end);
-  const extraListens = input.redirect
-    ? ''
-    : listens.map((l) => `${ind}listen ${l.d.args[0]!.startsWith('[') ? '[::]:443' : '443'} ssl;${nl}`).filter((v, i, all) => all.indexOf(v) === i).join('');
-  edits.push({ start: at, end: at, text: `${extraListens}${ind}ssl_certificate ${input.certificate};${nl}${ind}ssl_certificate_key ${input.key};${nl}` });
 
-  if (input.redirect) {
-    const unit = unitOf(t);
-    const names = t.server.domains.filter((d) => d !== '_' && d !== '').join(' ');
-    const block =
-      `${nl}${t.indent}server {${nl}` +
-      listens.map((l) => `${t.indent}${unit}listen ${l.d.args.filter((x) => x !== 'ssl').join(' ')};${nl}`).join('') +
-      `${t.indent}${unit}server_name ${names};${nl}` +
-      (input.acme ? acmeBlock(t.indent + unit, unit, nl) : '') +
-      `${t.indent}${unit}location / {${nl}${t.indent}${unit}${unit}return 301 https://$host$request_uri;${nl}${t.indent}${unit}}${nl}` +
-      `${t.indent}}${nl}`;
-    const end = nextLine(t.text, t.node.d.end);
-    edits.push({ start: end, end, text: block });
-  }
-
+  const n = site.http.length;
   return {
-    summary: `${t.website.name}: enable HTTPS${input.redirect ? ' and redirect HTTP → HTTPS' : ' (HTTP stays available)'}`,
-    changes: [{ path: t.realPath, before: t.text, after: applyEdits(t.text, edits) }],
+    summary: `${site.website.name}: enable HTTPS${n > 1 ? ` on its ${n} server blocks` : ''}${input.redirect ? ' and redirect HTTP → HTTPS' : ' (HTTP stays available)'}`,
+    changes: edits.changes(),
     expected: [],
-    warnings: [],
+    warnings,
   };
+}
+
+const routesOf = (b: ServerBlock) =>
+  b.routes
+    .map((r) => `${r.match} ${r.path} ${r.target?.raw ?? r.root ?? r.redirect?.url ?? r.type}`)
+    .sort()
+    .join('|');
+const namesOf = (b: ServerBlock) => [...b.domains].sort().join(' ');
+
+/** The website with the same name after a change (ids can change when blocks move). */
+export function sameWebsite(before: NginxModel, after: NginxModel, websiteId: string): Website | undefined {
+  const w = before.websites.find((x) => x.id === websiteId);
+  return w && after.websites.find((x) => x.enabled && x.name === w.name);
+}
+
+/** Scope keys of a website's server blocks. */
+export function websiteScopeKeys(m: NginxModel, w: Website | undefined): string[] {
+  return w ? m.servers.filter((s) => w.serverIds.includes(s.id)).map((s) => s.scopeKey).filter((k): k is string => !!k) : [];
+}
+
+const fail = (why: string): never => {
+  throw new ChangeRefused(`Safety check failed: ${why}. Nothing was changed.`);
+};
+
+/** G4 for enabling HTTPS: HTTPS (and the redirect) in place, and every block still serves the same routes. */
+export function checkHttpsConfig(req: HttpsConfigInput, before: Analysis, after: Analysis): void {
+  const now = sameWebsite(before.model, after.model, req.websiteId);
+  if (!now?.https) fail('the website would not end up with HTTPS');
+  if (req.redirect && !now!.httpToHttps) fail('HTTP would not redirect to HTTPS');
+  const site = siteOf(before, req.websiteId);
+  const tls = after.model.servers.filter((s) => now!.serverIds.includes(s.id) && hasSsl(s));
+  for (const b of site.http) {
+    const match = tls.find((s) => namesOf(s) === namesOf(b.server) && routesOf(s) === routesOf(b.server));
+    if (!match) fail(`the HTTPS site ${b.server.domains[0] ?? ''} would not serve the same routes`);
+    if (match!.ssl.certificate !== req.certificate || match!.ssl.key !== req.key) fail('the new certificate would not be used');
+  }
+}
+
+export interface ReplaceCertificateInput {
+  websiteId: string;
+  certificate: string;
+  key: string;
+}
+
+/**
+ * Points every TLS block of a website at another certificate and key. Only the arguments of
+ * `ssl_certificate` / `ssl_certificate_key` change (comments such as "# managed by Certbot" stay).
+ * A value inherited from `http {}` gets a server-level override, so other sites keep theirs; a value
+ * from a shared snippet is refused.
+ */
+export function planReplaceCertificate(a: Analysis, input: ReplaceCertificateInput): ChangePlan {
+  checkPaths(input.certificate, input.key);
+  const site = siteOf(a, input.websiteId);
+  const name = site.website.name;
+  if (!site.https.length) throw new ChangeRefused(`${name} does not use HTTPS yet. Use Enable HTTPS instead.`);
+  const edits = new EditSet(a);
+  const warnings: string[] = [];
+  const old = new Set<string>();
+  for (const b of site.https) {
+    const scope = a.refs.scopes.get(b.node);
+    if (!scope) throw new ChangeRefused(`${name} is not part of the loaded configuration. Refresh discovery and try again.`);
+    const current = b.server.ssl;
+    if (current.certificate === input.certificate && current.key === input.key) continue;
+    if (current.certificate) old.add(current.certificate);
+    const count = scope.directives.filter((d) => d.d.name === 'ssl_certificate' && d.d.block === undefined).length;
+    if (count > 1) warnings.push(`${b.server.domains[0] ?? name} had ${count} certificates (for example RSA and ECDSA); it will use only the new one.`);
+    edits.setDirective(scope, 'ssl_certificate', [input.certificate]).setDirective(scope, 'ssl_certificate_key', [input.key]);
+  }
+  if (edits.empty) throw new ChangeRefused(`${name} already uses this certificate.`);
+  if ([...old].some((p) => p.startsWith(LETSENCRYPT_LIVE))) {
+    warnings.push("The current certificate is a Let's Encrypt one. certbot will keep renewing it, but this site will no longer use it.");
+  }
+  const n = site.https.length;
+  return {
+    summary: `${name}: use another certificate${n > 1 ? ` on its ${n} HTTPS server blocks` : ''}`,
+    changes: edits.toChanges(),
+    expected: [],
+    warnings,
+  };
+}
+
+/** G4 for replacing a certificate: only certificate directives change, and every TLS block uses the new one. */
+export function checkReplaceCertificate(req: ReplaceCertificateInput, before: Analysis, after: Analysis, facts: FactChange[]): void {
+  const other = facts.find((f) => f.name !== 'ssl_certificate' && f.name !== 'ssl_certificate_key');
+  if (other) fail(`the change would also modify ${other.key}`);
+  const now = sameWebsite(before.model, after.model, req.websiteId);
+  if (!now?.https) fail('the website would lose HTTPS');
+  const allowed = websiteScopeKeys(before.model, before.model.websites.find((w) => w.id === req.websiteId));
+  if (facts.some((f) => !allowed.some((k) => within(f.key, k)))) fail('other websites would change');
+  for (const s of after.model.servers.filter((x) => now!.serverIds.includes(x.id) && hasSsl(x))) {
+    if (s.ssl.certificate !== req.certificate || s.ssl.key !== req.key) fail(`${s.domains[0] ?? now!.name} would not use the new certificate`);
+  }
 }

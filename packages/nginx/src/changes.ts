@@ -6,7 +6,7 @@ import type { Risk } from './risk.js';
 import { buildModel, type ModelRefs, type NginxModel } from './model.js';
 import { basename, dirname, globToRegExp, join } from './paths.js';
 import { formatTarget, isValidDomain, isValidUrlPath, validateTarget, type TargetInput } from './validate.js';
-import { ACME_PATH, type HttpsConfigInput } from './https.js';
+import { ACME_PATH, type HttpsConfigInput, type ReplaceCertificateInput } from './https.js';
 
 /** Replace [start, end) of the original text with `text`. */
 export interface Edit {
@@ -95,7 +95,8 @@ export type ChangeRequest =
   | { kind: 'enable-website'; websiteId: string }
   | { kind: 'delete-website'; websiteId: string }
   | { kind: 'add-acme-location'; websiteId: string }
-  | ({ kind: 'enable-https-config' } & HttpsConfigInput);
+  | ({ kind: 'enable-https-config' } & HttpsConfigInput)
+  | ({ kind: 'replace-certificate' } & ReplaceCertificateInput);
 
 export interface ChangePlan {
   summary: string;
@@ -330,7 +331,7 @@ export function applyPlanInMemory(a: Analysis, plan: ChangePlan): Analysis {
 }
 
 /** G4 at planning time for the original change kinds: the change must do exactly what was asked and nothing else. */
-export function checkIntent(req: ChangeRequest, diff: DiffEntry[], model: NginxModel, after: NginxModel): void {
+export function checkIntent(req: ChangeRequest, diff: DiffEntry[], model: NginxModel, _after: NginxModel): void {
   const fail = (why: string) => {
     throw new ChangeRefused(`Safety check failed: ${why}. Nothing was changed.`);
   };
@@ -342,21 +343,11 @@ export function checkIntent(req: ChangeRequest, diff: DiffEntry[], model: NginxM
       fail('creating the website would change other configuration');
     }
   } else if (req.kind === 'add-acme-location') {
-    if (diff.length !== 1 || diff[0]!.kind !== 'changed' || !diff[0]!.field?.includes(ACME_PATH) || diff[0]!.before !== undefined) {
+    if (diff.length === 0 || diff.some((d) => d.kind !== 'changed' || !d.field?.includes(ACME_PATH) || d.before !== undefined)) {
       fail('adding the challenge location would change more than that');
     }
-  } else if (req.kind === 'enable-https-config') {
-    const w = model.websites.find((x) => x.id === req.websiteId)!;
-    const s = model.servers.find((x) => w.serverIds.includes(x.id))!;
-    const prefix = `${s.realFile} ${[...s.domains].sort().join(',') || '_'} :`;
-    if (diff.length === 0 || diff.some((d) => !d.server.startsWith(prefix))) fail('enabling HTTPS would change other websites');
-    const now = after.websites.find((x) => x.enabled && x.name === w.name);
-    if (!now?.https) fail('the website would not end up with HTTPS');
-    if (req.redirect && !now?.httpToHttps) fail('HTTP would not redirect to HTTPS');
-    // Every route of the site must still exist, unchanged, on the HTTPS block.
-    const httpsBlock = after.servers.find((x) => now!.serverIds.includes(x.id) && x.listen.some((l) => l.ssl))!;
-    const routes = (b: typeof s) => b.routes.map((r) => `${r.match} ${r.path} ${r.target?.raw ?? r.root ?? r.redirect?.url ?? r.type}`).sort().join('|');
-    if (routes(httpsBlock) !== routes(s)) fail('the HTTPS site would not serve the same routes');
+  } else if (req.kind === 'enable-https-config' || req.kind === 'replace-certificate') {
+    // Checked by the HTTPS intents themselves (https.ts).
   } else if (req.kind === 'remove-route') {
     if (diff.length !== 1 || diff[0]!.kind !== 'changed' || !diff[0]!.field?.startsWith('location') || diff[0]!.after !== undefined) {
       fail('removing the route would change more than that route');

@@ -110,7 +110,11 @@ credentials. **Back it up:** without it, saved server credentials can't be decry
 - **Enable HTTPS:** on an HTTP-only website, click **🔒 Enable HTTPS**:
   - **Let's Encrypt** (free, automatic): every domain must point to the server and `certbot` must be installed (`sudo apt install certbot`). VNM adds a challenge location, runs `certbot certonly --webroot`, then switches the site to HTTPS. Renewals reload Nginx automatically.
   - **Your own certificate**: paste the certificate (plus intermediates) and the private key. VNM checks that they match and are valid before sending anything. The key is stored with mode 0600 and never shown again.
+  - **A .pfx / .p12 file**: choose the file and type its password. VNM converts it to PEM itself; the password is never stored.
+  - **A certificate already on this server**: pick one from the list (for example a wildcard another site uses). Nothing is uploaded, and VNM takes the matching key path from the existing configuration.
   - Tick **Redirect HTTP → HTTPS** to send all visitors to HTTPS.
+  - Works for websites made of several server blocks, and for sites on ports other than 80. Let's Encrypt still needs port 80.
+- **Replace certificate** (renewing a purchased certificate): on a website that already has HTTPS, click **🔒 Replace certificate**, or **Replace…** next to the site on the *Certificates* page. Upload the new PEM or .pfx, or pick a certificate already on the server. Only the certificate lines change; the old files stay on disk, and History can undo it.
   - The **Backend protocol** field in *Change target* is how Nginx talks to your app. It is not the website's HTTPS.
 - **Nginx controls** (on the Nginx card): **Reload**, **Restart**, **Stop**, **Start**. `nginx -t` runs first; Restart and Stop need the server name typed, because they interrupt every site.
 - **Add a website:** click **+ Add website** on the server page and enter the domain plus the backend host and port.
@@ -219,5 +223,5 @@ docs/PRD.md          Product requirements (Section 0 = this MVP)
 
 ## 9. Not in this MVP (planned, see docs/PRD.md)
 
-HTTPS for websites with several server blocks or other ports, wildcard certificates, logs viewer, topology graph, application detection, a helper script
+Let's Encrypt wildcard certificates (DNS challenge), topology graph, application detection, a helper script
 for least-privilege access, user accounts and login, raw config editing, and adding new routes to an existing website.

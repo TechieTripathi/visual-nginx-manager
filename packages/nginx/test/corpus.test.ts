@@ -45,6 +45,7 @@ function requests(a: Analysis): ChangeRequest[] {
   for (const w of a.model.websites) {
     for (const kind of ['disable-website', 'enable-website', 'delete-website', 'add-acme-location'] as const) out.push({ kind, websiteId: w.id });
     out.push({ kind: 'enable-https-config', websiteId: w.id, certificate: '/etc/ssl/vnm/x/fullchain.pem', key: '/etc/ssl/vnm/x/privkey.pem', redirect: true, acme: true });
+    out.push({ kind: 'replace-certificate', websiteId: w.id, certificate: '/etc/ssl/vnm/y/fullchain.pem', key: '/etc/ssl/vnm/y/privkey.pem' });
   }
   for (const s of a.model.servers) {
     for (const r of s.routes) {
