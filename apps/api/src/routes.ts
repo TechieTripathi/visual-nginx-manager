@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { encrypt } from './crypto.js';
 import { log, registerSecret } from './log.js';
 import { Change, Lock, publicServer, Server, Snapshot, type ServerDoc } from './models.js';
-import { changeEvents, runChange } from './pipeline.js';
+import { config } from './config.js';
+import { changeEvents, purgeSecrets, runChange } from './pipeline.js';
 import { allowedLog, certificatesView, downloadLog, DOWNLOAD_BYTES, logSources, MAX_LINES, readLog, statLogs } from './observe.js';
 import { assertModifiable, createChange, createHttpsChange, createRenewChange, websiteHttps, createRestore, createServiceChange, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
 import type { EnvironmentInfo } from './environment.js';
@@ -230,6 +231,8 @@ api.get(
       certificates: certificatesView(snap),
       // False for discoveries made before VNM read certificates and logs: the UI asks for a Refresh.
       observed: snap.certificates !== undefined && snap.certificates !== null,
+      /** Expiry alert thresholds (days): expiring, soon, critical. */
+      alertDays: config.alertDays,
       logs: logSources(snap),
     });
   }),
@@ -536,7 +539,10 @@ api.post(
   '/changes/:id/cancel',
   h(async (req, res) => {
     const c = await loadChange(String(req.params.id));
-    if (c.status === 'previewed') await Change.updateOne({ _id: c._id }, { status: 'cancelled' });
+    if (c.status === 'previewed') {
+      await Change.updateOne({ _id: c._id }, { status: 'cancelled' });
+      await purgeSecrets(c._id);
+    }
     res.status(204).end();
   }),
 );

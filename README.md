@@ -109,7 +109,7 @@ credentials. **Back it up:** without it, saved server credentials can't be decry
 - **Delete a website:** removes its file and link after a backup. You type the domain to confirm.
 - **Enable HTTPS:** on an HTTP-only website, click **🔒 Enable HTTPS**:
   - **Let's Encrypt** (free, automatic): every domain must point to the server and `certbot` must be installed (`sudo apt install certbot`). VNM adds a challenge location, runs `certbot certonly --webroot`, then switches the site to HTTPS. Renewals reload Nginx automatically.
-  - **Your own certificate**: paste the certificate (plus intermediates) and the private key. VNM checks that they match and are valid before sending anything. The key is stored with mode 0600 and never shown again.
+  - **Your own certificate**: paste the certificate (plus intermediates) and the private key. VNM checks that they match and are valid before sending anything. The key is stored on the server with mode 0600, in the folder the server already uses for certificates (e.g. `/etc/nginx/ssl`, else `/etc/ssl/vnm`), and removed from VNM's database once written. An unapplied preview with a key expires after an hour.
   - Validation problems are explained in plain words; click **Show technical details** for the raw details. Intermediate certificates can go in the optional **CA / chain** field.
   - **A .pfx / .p12 file**: choose the file and type its password. VNM converts it to PEM itself; the password is never stored.
   - **A certificate already on this server**: pick one from the list (for example a wildcard another site uses). Nothing is uploaded, and VNM takes the matching key path from the existing configuration. Only certificates whose names cover the site can be picked (✓/✕ per name).

@@ -149,11 +149,13 @@ export interface CertificateInfo {
 
 export type ExpiryLevel = 'valid' | 'expiring' | 'soon' | 'critical' | 'expired';
 
-/** Days left and alert level (US-704: ≤30, ≤14, ≤3 days), relative to `now`. */
-export function expiryOf(validTo: string | undefined, now = new Date()): { daysLeft: number; level: ExpiryLevel } | null {
+export const DEFAULT_ALERT_DAYS: [number, number, number] = [30, 14, 7];
+
+/** Days left and alert level (US-704), relative to `now`; thresholds are expiring / soon / critical days. */
+export function expiryOf(validTo: string | undefined, now = new Date(), [expiring, soon, critical]: readonly [number, number, number] = DEFAULT_ALERT_DAYS): { daysLeft: number; level: ExpiryLevel } | null {
   if (!validTo) return null;
   const daysLeft = Math.floor((new Date(validTo).getTime() - now.getTime()) / 86_400_000);
-  const level: ExpiryLevel = daysLeft < 0 ? 'expired' : daysLeft <= 3 ? 'critical' : daysLeft <= 14 ? 'soon' : daysLeft <= 30 ? 'expiring' : 'valid';
+  const level: ExpiryLevel = daysLeft < 0 ? 'expired' : daysLeft <= critical ? 'critical' : daysLeft <= soon ? 'soon' : daysLeft <= expiring ? 'expiring' : 'valid';
   return { daysLeft, level };
 }
 
@@ -203,6 +205,26 @@ export interface CertificateSource {
   renewalNote: string;
 }
 
+/** VNM's own layout for uploaded certificates: <root>/<name>/<yyyymmddhhmmss>-<hex>/fullchain.pem. */
+const VNM_LAYOUT = /\/[A-Za-z0-9._*-]+\/\d{14}-[0-9a-f]{6}\/fullchain\.pem$/;
+
+/** Folders where servers commonly keep hand-installed certificates for Nginx (certificate spec §9). */
+const CONVENTIONS = ['/etc/nginx/ssl', '/etc/nginx/certs', '/etc/nginx/certificates', '/etc/nginx/tls', '/etc/ssl/nginx'];
+
+/**
+ * Where to store an uploaded certificate on this server: the folder its existing hand-installed
+ * certificates already use (e.g. /etc/nginx/ssl), else `fallback` (/etc/ssl/vnm). VNM adds
+ * <name>/<timestamp>/ below it, so nothing existing is ever overwritten.
+ */
+export function storageRoot(certs: Pick<CertificateInfo, 'path'>[], fallback: string): string {
+  const counts = new Map<string, number>();
+  for (const c of certs) {
+    const root = CONVENTIONS.find((d) => c.path.startsWith(d + '/'));
+    if (root) counts.set(root, (counts.get(root) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? fallback;
+}
+
 /** Path conventions of tools that manage certificates themselves. */
 const EXTERNAL_PATHS: [RegExp, string][] = [
   [/\/\.acme\.sh\//, 'acme.sh'],
@@ -239,6 +261,6 @@ export function certificateSource(
         : "This certificate is managed by Let's Encrypt but automatic renewal could not be detected. Turn on certbot's timer on the server (sudo systemctl enable --now certbot.timer, or snap.certbot.renew.timer for the snap package), or use Renew now before it expires.",
     };
   }
-  if (under(opts.sslDir)) return { kind: 'vnm', label: 'Uploaded with VNM', external: false, autoRenew: false, renewalNote: 'Renew it yourself: get a new certificate from your provider and use Replace certificate.' };
+  if (under(opts.sslDir) || VNM_LAYOUT.test(c.path)) return { kind: 'vnm', label: 'Uploaded with VNM', external: false, autoRenew: false, renewalNote: 'Renew it yourself: get a new certificate from your provider and use Replace certificate.' };
   return { kind: 'server', label: 'Installed on the server', external: false, autoRenew: false, renewalNote: 'Not installed by VNM and no renewal was detected. Replace it before it expires.' };
 }

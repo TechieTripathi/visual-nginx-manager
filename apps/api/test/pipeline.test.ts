@@ -23,7 +23,7 @@ process.env.VNM_SSL_DIR = sslDir;
 const { config } = await import('../src/config.js');
 const { encrypt, setMasterKeyForTests } = await import('../src/crypto.js');
 const { Change, Server } = await import('../src/models.js');
-const { runChange } = await import('../src/pipeline.js');
+const { expireStalePreviews, runChange } = await import('../src/pipeline.js');
 const { createChange, createHttpsChange, createRenewChange, createRestore, createServiceChange, runDiscovery, websiteHttps } = await import('../src/services.js');
 
 let mongoUp = true;
@@ -415,5 +415,40 @@ describe('pipeline: replace certificate / existing / .pfx', () => {
     symlinkSync(join(confDir(), 'sites-available', 'zz-dup.conf'), join(confDir(), 'sites-enabled', 'zz-dup.conf'));
     const w = (await discover()).websites.find((x) => x.name === 'api.lab.test')!;
     await expect(createHttpsChange(server as never, { websiteId: w.id, method: 'letsencrypt', redirect: true })).rejects.toThrow(/2 server blocks answer api.lab.test on port 80 .*zz-dup.conf/);
+  });
+
+  it('the encrypted key is removed from the change record once written; stale previews expire', async () => {
+    const c = await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...makeCert(['api.lab.test']), redirect: true });
+    const stored = async (id: unknown) => ((await Change.findById(id))!.files as { encrypted?: boolean; after: string }[]).find((f) => f.encrypted)!;
+    expect((await stored(c._id)).after).not.toBe('');
+    const d = await apply(c);
+    expect(d.status, d.error ?? '').toBe('applied');
+    expect((await stored(c._id)).after).toBe('');
+    expect(statSync(certPaths().key).size).toBeGreaterThan(100); // …after it was written to the server
+    // A preview nobody applies: after an hour it is cancelled and its key removed.
+    await discover();
+    const old = await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...makeCert(['api.lab.test']), redirect: true });
+    await Change.collection.updateOne({ _id: old._id }, { $set: { createdAt: new Date(Date.now() - 2 * 3600_000) } });
+    expect(await expireStalePreviews()).toBe(1);
+    const expired = (await Change.findById(old._id))!;
+    expect(expired.status).toBe('cancelled');
+    expect((await stored(old._id)).after).toBe('');
+  });
+
+  it('an uploaded certificate that is already on the server is reused, not copied', async () => {
+    const bundle = makeCert(['api.lab.test', 'app.lab.test', 'www.app.lab.test']);
+    mkdirSync(sslDir, { recursive: true });
+    const d = await apply(await createHttpsChange(server as never, { websiteId: (await site('api.lab.test')).id, method: 'custom', ...bundle, redirect: true }));
+    expect(d.status, d.error ?? '').toBe('applied');
+    const first = certPaths();
+    await discover();
+    // The same certificate uploaded again, for another site.
+    const c = await createHttpsChange(server as never, { websiteId: (await site('app.lab.test')).id, method: 'custom', ...bundle, redirect: false });
+    expect(c.warnings.join(' ')).toContain(`already on the server at ${first.cert}`);
+    expect((c.files as { path: string }[]).every((f) => !f.path.endsWith('.pem'))).toBe(true);
+    expect(JSON.stringify(await mongoose.connection.db!.collection('changes').findOne({ _id: c._id }))).not.toContain(bundle.privateKey.split('\n')[1]!);
+    const d2 = await apply(c);
+    expect(d2.status, d2.error ?? '').toBe('applied');
+    expect(readFileSync(siteFile('app.lab.test.conf'), 'utf8')).toContain(`ssl_certificate_key ${first.key};`);
   });
 });

@@ -124,7 +124,10 @@ export function CertificatesPage() {
           </dl>
         </Panel>
       ))}
-      <p className="text-xs text-muted-foreground">Days left are counted from now; certificate files are re-read on each Refresh.</p>
+      <p className="text-xs text-muted-foreground">
+        Days left are counted from now; certificate files are re-read on each Refresh.
+        {snap.alertDays && ` Alerts: expiring within ${snap.alertDays[0]} days, soon within ${snap.alertDays[1]}, critical within ${snap.alertDays[2]} (set VNM_CERT_ALERT_DAYS to change).`}
+      </p>
       {replacing && replace && (
         <WorkTargetProvider value={{ server: { id, name: server.name, host: server.host }, website: { name: replacing.name } }}>
           <Modal title={`Manage certificate — ${replacing.name}`} onClose={() => setReplace(null)} wide>

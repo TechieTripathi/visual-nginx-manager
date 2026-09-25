@@ -80,6 +80,8 @@ export interface SnapshotInfo {
   certificates: CertificateView[];
   /** Certificates and logs were read in this discovery (false for older discoveries). */
   observed: boolean;
+  /** Expiry alert thresholds (days): expiring, soon, critical. */
+  alertDays?: [number, number, number];
   logs: LogSource[];
 }
 
