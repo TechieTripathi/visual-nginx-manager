@@ -1,0 +1,372 @@
+import { EventEmitter } from 'node:events';
+import { analyze, sameDiff, semanticDiff, type DiffEntry, type NginxModel } from '@vnm/nginx';
+import { config } from './config.js';
+import { analysisFromSnapshot, processInfo, readRemoteFiles, sha256, type NginxInfo, type SnapshotFile } from './discovery.js';
+import { log } from './log.js';
+import { Change, Lock, Server, Snapshot, type ServerDoc } from './models.js';
+import type { Remote } from './ssh/remote.js';
+import { getSession } from './ssh/sessions.js';
+
+/** A file operation of a change. `before: null` creates a file; `delete` removes one. */
+export interface PlannedFile {
+  path: string;
+  before: string | null;
+  after: string;
+  delete?: boolean;
+  symlink?: { link: string; target: string };
+}
+
+type StepStatus = 'running' | 'ok' | 'warning' | 'failed' | 'skipped';
+
+export const changeEvents = new EventEmitter();
+changeEvents.setMaxListeners(100);
+
+class StepFailed extends Error {}
+
+const UPLOAD_PATH = /^\/tmp\/vnm\.[A-Za-z0-9]{8}\/content$/;
+
+interface Ctx {
+  changeId: string;
+  server: ServerDoc;
+  remote: Remote;
+  nginx: NginxInfo;
+  files: PlannedFile[];
+  backupDir: string;
+  /** Model of the configuration after the change (set once the written files are verified). */
+  afterModel?: NginxModel;
+}
+
+async function step(changeId: string, name: string, status: StepStatus, detail = '') {
+  const entry = { step: name, status, detail, at: new Date() };
+  if (status === 'running') await Change.updateOne({ _id: changeId }, { $push: { steps: entry } });
+  else {
+    await Change.updateOne({ _id: changeId, 'steps.step': name }, { $set: { 'steps.$[last].status': status, 'steps.$[last].detail': detail } }, {
+      arrayFilters: [{ 'last.step': name, 'last.status': 'running' }],
+    });
+  }
+  changeEvents.emit(changeId, { type: 'step', ...entry });
+}
+
+/** Runs `fn` as a named step, recording running → ok/warning/failed. */
+async function run<T>(ctx: Ctx, name: string, fn: () => Promise<{ value?: T; detail?: string; warning?: boolean }>): Promise<T> {
+  await step(ctx.changeId, name, 'running');
+  try {
+    const r = await fn();
+    await step(ctx.changeId, name, r.warning ? 'warning' : 'ok', r.detail ?? '');
+    return r.value as T;
+  } catch (e) {
+    await step(ctx.changeId, name, 'failed', (e as Error).message);
+    throw e;
+  }
+}
+
+async function acquireLock(serverId: string, changeId: string): Promise<void> {
+  const now = new Date();
+  await Lock.deleteMany({ serverId, expiresAt: { $lt: now } });
+  try {
+    await Lock.create({ serverId, changeId, expiresAt: new Date(now.getTime() + config.lockTtlMs) });
+  } catch {
+    throw new StepFailed('Another change is in progress on this server. Try again when it finishes.');
+  }
+}
+
+const releaseLock = (serverId: string, changeId: string) => Lock.deleteOne({ serverId, changeId });
+
+/** The whole FR-11xx pipeline for one previewed change. Never throws; the outcome is stored on the change. */
+export async function runChange(changeId: string): Promise<void> {
+  const change = await Change.findById(changeId);
+  if (!change || change.status !== 'previewed') return;
+  const server = (await Server.findById(change.serverId)) as ServerDoc | null;
+  const snapshot = await Snapshot.findById(change.snapshotId);
+  if (!server || !snapshot) return;
+
+  await Change.updateOne({ _id: changeId }, { status: 'running' });
+  const serverId = String(server._id);
+  let locked = false;
+  let status: 'applied' | 'applied-with-warnings' | 'failed' | 'rolled-back' = 'failed';
+  let error = '';
+
+  try {
+    const session = await getSession(server);
+    if (!session.remote.canWrite) throw new StepFailed('This connection has no root access, so changes cannot be applied.');
+    const ctx: Ctx = {
+      changeId,
+      server,
+      remote: session.remote,
+      nginx: snapshot.nginx as NginxInfo,
+      files: change.files as PlannedFile[],
+      backupDir: `${config.backupRoot}/${changeId}`,
+    };
+
+    await run(ctx, 'Lock server', async () => {
+      await acquireLock(serverId, changeId);
+      locked = true;
+      return {};
+    });
+    await run(ctx, 'Check for changes made outside VNM', () => driftCheck(ctx, change.baseHashes as Record<string, string | null>));
+    const baseline = await run(ctx, 'Health baseline', () => baselineChecks(ctx, snapshot.model as NginxModel));
+    await run(ctx, 'Back up files', () => backup(ctx));
+    await Change.updateOne({ _id: changeId }, { backupDir: ctx.backupDir });
+
+    try {
+      await run(ctx, 'Write files', () => writeFiles(ctx));
+      await run(ctx, 'Verify written configuration', () => verifyOnDisk(ctx, snapshot.files as SnapshotFile[], change.expected as DiffEntry[]));
+      await run(ctx, 'Test configuration (nginx -t)', () => nginxTest(ctx));
+    } catch (e) {
+      // Nothing was reloaded: restore the files and prove the restored config is valid.
+      await rollbackAfter(ctx, false, e);
+      throw e;
+    }
+
+    const wasRunning = !!ctx.nginx.masterPid;
+    if (wasRunning) {
+      try {
+        await run(ctx, 'Reload Nginx', () => reload(ctx));
+      } catch (e) {
+        await rollbackAfter(ctx, true, e);
+        throw e;
+      }
+      const health = await run(ctx, 'Health checks', () => healthChecks(ctx, baseline));
+      if (health.rollback) {
+        await rollback(ctx, true);
+        await run(ctx, 'Re-check restored configuration', async () => {
+          const again = await healthChecks(ctx, baseline);
+          return { detail: again.detail, warning: again.warning };
+        });
+        status = 'rolled-back';
+        error = health.reason;
+      } else status = health.warnings ? 'applied-with-warnings' : 'applied';
+    } else {
+      await step(changeId, 'Reload Nginx', 'skipped', 'Nginx is not running, so it was not reloaded. The new configuration will be used when Nginx starts.');
+      status = 'applied-with-warnings';
+    }
+
+    await session.remote.script('pruneBackups', [config.backupRoot, String(config.backupsToKeep)], { sudo: true }).catch(() => {});
+  } catch (e) {
+    error = (e as Error).message;
+    const current = await Change.findById(changeId);
+    status = current?.steps.some((s) => s.step?.startsWith('Restore')) ? 'rolled-back' : 'failed';
+    log.warn('change failed', { changeId, error });
+  } finally {
+    if (locked) await releaseLock(serverId, changeId);
+    await Change.updateOne({ _id: changeId }, { status, error });
+    changeEvents.emit(changeId, { type: 'done', status, error });
+  }
+}
+
+async function driftCheck(ctx: Ctx, base: Record<string, string | null>) {
+  const paths = ctx.files.flatMap((f) => [f.path, ...(f.symlink ? [f.symlink.link] : [])]);
+  const now = await readRemoteFiles(ctx.remote, paths, true);
+  const changed: string[] = [];
+  for (const f of now) {
+    const expected = base[f.path];
+    const actual = f.bytes ? sha256(f.bytes) : null;
+    if (expected !== undefined && expected !== actual) changed.push(f.path);
+  }
+  if (changed.length) throw new StepFailed(`These files changed since the preview was made: ${changed.join(', ')}. Refresh and review the change again.`);
+  return { detail: `${paths.length} file(s) unchanged since preview` };
+}
+
+interface Probe {
+  domain: string;
+  port: number;
+  address: string;
+  scheme: 'http' | 'https';
+}
+
+function probesFor(model: NginxModel, only?: Set<string>): { probes: Probe[]; skipped: string[] } {
+  const probes: Probe[] = [];
+  const skipped: string[] = [];
+  for (const s of model.servers.filter((s) => s.enabled)) {
+    const domain = s.domains.find((d) => /^[a-z0-9.-]+$/.test(d) && d.includes('.'));
+    if (!domain || (only && !s.domains.some((d) => only.has(d)))) continue;
+    const l = s.listen.find((l) => !l.unix && !l.proxyProtocol && l.port);
+    if (!l) {
+      skipped.push(`${domain} (unix or proxy_protocol listener)`);
+      continue;
+    }
+    const address = !l.address || l.address === '*' || l.address === '0.0.0.0' ? '127.0.0.1' : l.address === '::' ? '::1' : l.address;
+    probes.push({ domain, port: l.port!, address, scheme: l.ssl ? 'https' : 'http' });
+  }
+  return { probes: probes.slice(0, 25), skipped };
+}
+
+async function probe(remote: Remote, p: Probe): Promise<string> {
+  const addr = p.address.includes(':') ? `[${p.address}]` : p.address;
+  const r = await remote.script('httpCheck', [p.domain, String(p.port), addr, p.scheme], { timeoutMs: 10_000 });
+  return r.stdout.toString().trim() || '000';
+}
+
+type Baseline = Map<string, { probe: Probe; code: string }>;
+
+async function baselineChecks(ctx: Ctx, model: NginxModel) {
+  const { probes, skipped } = probesFor(model);
+  const results: Baseline = new Map();
+  for (const p of probes) results.set(`${p.scheme}://${p.domain}:${p.port}`, { probe: p, code: await probe(ctx.remote, p) });
+  const ok = [...results.values()].filter((r) => r.code !== '000' && r.code !== 'skip').length;
+  return { value: results, detail: `${ok}/${results.size} websites responding${skipped.length ? `; skipped ${skipped.join(', ')}` : ''}` };
+}
+
+async function backup(ctx: Ctx) {
+  const existing = ctx.files.filter((f) => f.before !== null).map((f) => f.path);
+  const links = ctx.files.filter((f) => f.delete && f.symlink).map((f) => f.symlink!.link);
+  const r = await ctx.remote.script('backup', [ctx.backupDir, ...existing, ...links], { sudo: true });
+  if (r.code !== 0) throw new StepFailed(`Backup failed: ${r.stderr.trim()}`);
+  return { detail: `${existing.length + links.length} file(s) saved to ${ctx.backupDir}` };
+}
+
+async function writeFiles(ctx: Ctx) {
+  for (const f of ctx.files) {
+    if (f.delete) {
+      const r = await ctx.remote.script('removeFiles', [f.path, ...(f.symlink ? [f.symlink.link] : [])], { sudo: true });
+      if (r.code !== 0) throw new StepFailed(`Could not remove ${f.path}: ${r.stderr.trim()}`);
+      continue;
+    }
+    const up = await ctx.remote.script('upload', [], { stdin: f.after });
+    const tmp = up.stdout.toString().trim();
+    if (up.code !== 0 || !UPLOAD_PATH.test(tmp)) throw new StepFailed(`Upload failed: ${up.stderr.trim() || tmp}`);
+    const w = await ctx.remote.script('atomicWrite', [tmp, f.path], { sudo: true });
+    if (w.code !== 0) throw new StepFailed(`Writing ${f.path} failed: ${w.stderr.trim()}`);
+    if (f.symlink) {
+      const l = await ctx.remote.run(['ln', '-s', '--', f.symlink.target, f.symlink.link], { sudo: true });
+      if (l.code !== 0) throw new StepFailed(`Could not enable the site (${f.symlink.link}): ${l.stderr.trim()}`);
+    }
+  }
+  return { detail: ctx.files.map((f) => (f.delete ? `removed ${f.path}` : f.before === null ? `created ${f.path}` : `updated ${f.path}`)).join('; ') };
+}
+
+/** G4 after writing: the bytes on disk are what we planned, and they mean what the preview said. */
+async function verifyOnDisk(ctx: Ctx, snapshotFiles: SnapshotFile[], expected: DiffEntry[]) {
+  const written = ctx.files.filter((f) => !f.delete);
+  const disk = await readRemoteFiles(ctx.remote, written.map((f) => f.path), true);
+  for (const f of written) {
+    const d = disk.find((x) => x.path === f.path);
+    if (!d?.bytes || d.bytes.toString('utf8') !== f.after) throw new StepFailed(`${f.path} on disk does not match what was written.`);
+  }
+  const before = analysisFromSnapshot({ nginx: ctx.nginx, files: snapshotFiles });
+  const after = simulate(ctx.nginx, snapshotFiles, ctx.files);
+  const actual = semanticDiff(before.model, after.model);
+  if (!sameDiff(actual, expected)) throw new StepFailed('The written configuration does not match the previewed change.');
+  ctx.afterModel = after.model;
+  return { detail: 'files on disk match the preview' };
+}
+
+/** Analysis of a snapshot as if `planned` had been applied (used for previews and for verification). */
+export function simulate(nginx: NginxInfo, snapshotFiles: SnapshotFile[], planned: PlannedFile[]) {
+  const byReal = new Map(planned.map((f) => [f.path, f]));
+  const files = snapshotFiles
+    .filter((f) => !f.error && !byReal.get(f.realPath)?.delete)
+    .filter((f) => !planned.some((c) => c.delete && c.symlink?.link === f.path))
+    .map((f) => ({ path: f.path, realPath: f.realPath, utf8: f.utf8, text: byReal.get(f.realPath)?.after ?? f.text }));
+  for (const f of planned.filter((f) => f.before === null)) {
+    files.push({ path: f.path, realPath: f.path, utf8: true, text: f.after });
+    if (f.symlink) files.push({ path: f.symlink.link, realPath: f.path, utf8: true, text: f.after });
+  }
+  return analyze({ mainPath: nginx.confPath ?? '/etc/nginx/nginx.conf', files });
+}
+
+async function nginxTest(ctx: Ctx) {
+  const r = await ctx.remote.run([ctx.nginx.binary!, '-t'], { sudo: true });
+  if (r.code !== 0) throw new StepFailed(`nginx -t failed: ${r.stderr.trim().split('\n').filter((l) => !/test failed/.test(l)).join(' ')}`);
+  return { detail: 'syntax is ok' };
+}
+
+async function serverTime(remote: Remote): Promise<string> {
+  return (await remote.run(['date', '+%Y/%m/%d %H:%M:%S'])).stdout.toString().trim();
+}
+
+async function reload(ctx: Ctx) {
+  const before = await processInfo(ctx.remote);
+  const since = await serverTime(ctx.remote);
+  const cmd = ctx.nginx.serviceManager === 'systemd' ? ['systemctl', 'reload', 'nginx'] : [ctx.nginx.binary!, '-s', 'reload'];
+  const r = await ctx.remote.run(cmd, { sudo: true });
+  if (r.code !== 0) throw new StepFailed(`Reload command failed: ${r.stderr.trim()}`);
+
+  // Exit code 0 is not enough (FR-1107): same master, new workers, no [emerg] since the reload.
+  const old = new Set(before.workerPids);
+  for (let i = 0; i < 20; i++) {
+    await new Promise((res) => setTimeout(res, 250));
+    const now = await processInfo(ctx.remote);
+    if (!now.masterPid) throw new StepFailed('Nginx stopped running after the reload.');
+    if (now.masterPid !== before.masterPid) throw new StepFailed('The Nginx master process changed unexpectedly during reload.');
+    if (now.workerPids.some((p) => !old.has(p))) {
+      const logText = (await ctx.remote.script('tailErrorLog', [ctx.nginx.errorLog ?? '/var/log/nginx/error.log'], { sudo: true })).stdout.toString();
+      const emerg = logText.split('\n').find((l) => l.includes('[emerg]') && l.slice(0, 19) >= since);
+      if (emerg) throw new StepFailed(`Nginx reported an error during reload: ${emerg.slice(20)}`);
+      ctx.nginx.masterPid = now.masterPid;
+      return { detail: `new workers started (master ${now.masterPid})` };
+    }
+  }
+  throw new StepFailed('Nginx did not start new worker processes, so the new configuration is not active.');
+}
+
+interface Health {
+  rollback: boolean;
+  reason: string;
+  warnings: boolean;
+}
+
+async function healthChecks(ctx: Ctx, baseline: Baseline): Promise<{ value: Health; detail: string; warning: boolean }> {
+  // Servers in the files this change wrote, as they are after the change.
+  const written = new Set(ctx.files.filter((f) => !f.delete).map((f) => f.path));
+  const changedDomains = new Set(ctx.afterModel!.servers.filter((s) => written.has(s.realFile)).flatMap((s) => s.domains));
+  const changed = probesFor(ctx.afterModel!, changedDomains).probes;
+
+  const lines: string[] = [];
+  let rollback = false;
+  let reason = '';
+  let warnings = false;
+
+  for (const p of changed) {
+    const code = await probe(ctx.remote, p);
+    if (code === 'skip') {
+      lines.push(`${p.domain}: skipped (curl not installed)`);
+      warnings = true;
+    } else if (code === '000') {
+      rollback = true;
+      reason = `${p.domain} stopped responding after the change`;
+      lines.push(`${p.domain}: no response`);
+    } else if (code === '502' || code === '504') {
+      warnings = true;
+      lines.push(`${p.domain}: ${code} — Nginx works, but the backend is not reachable`);
+    } else lines.push(`${p.domain}: ${code}`);
+  }
+
+  // "Previously healthy" = answered with any HTTP status in the baseline (FR-1108/1109).
+  let others = 0;
+  for (const { probe: p, code } of baseline.values()) {
+    if (code === '000' || code === 'skip' || changed.some((c) => c.domain === p.domain)) continue;
+    const now = await probe(ctx.remote, p);
+    if (now === '000') {
+      rollback = true;
+      reason = `${p.domain} was working before the change and stopped responding`;
+      lines.push(`${p.domain}: stopped responding`);
+    } else others++;
+  }
+  lines.push(`${others} other website(s) still responding`);
+
+  return { value: { rollback, reason, warnings }, detail: lines.join('; '), warning: rollback || warnings };
+}
+
+/** Rolls back after `cause`; if the rollback itself fails, reports both so the operator knows the server state. */
+async function rollbackAfter(ctx: Ctx, reloadAfter: boolean, cause: unknown) {
+  try {
+    await rollback(ctx, reloadAfter);
+  } catch (r) {
+    throw new StepFailed(`${(cause as Error).message}. Restoring the previous configuration then failed: ${(r as Error).message} Check the server now.`);
+  }
+}
+
+async function rollback(ctx: Ctx, reloadAfter: boolean) {
+  await run(ctx, 'Restore previous configuration', async () => {
+    const restore = ctx.files.filter((f) => f.before !== null).map((f) => f.path);
+    const links = ctx.files.filter((f) => f.delete && f.symlink).map((f) => f.symlink!.link);
+    const created = ctx.files.filter((f) => f.before === null).flatMap((f) => [f.path, ...(f.symlink ? [f.symlink.link] : [])]);
+    const r = await ctx.remote.script('restore', [ctx.backupDir, ...restore, ...links, '--', ...created], { sudo: true });
+    if (r.code !== 0) throw new StepFailed(`Restore failed: ${r.stderr.trim()}. Backup is in ${ctx.backupDir}.`);
+    const t = await ctx.remote.run([ctx.nginx.binary!, '-t'], { sudo: true });
+    if (t.code !== 0) throw new StepFailed(`Restored configuration does not pass nginx -t: ${t.stderr.trim()}`);
+    return { detail: 'files restored from backup; nginx -t passes' };
+  });
+  if (reloadAfter) await run(ctx, 'Reload restored configuration', () => reload(ctx));
+}
