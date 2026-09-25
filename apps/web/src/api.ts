@@ -1,4 +1,6 @@
-import type { ModelIssue, NginxModel } from '@vnm/nginx';
+import type { Impact, ModelIssue, NginxModel, Risk } from '@vnm/nginx';
+
+export type { Impact, Risk };
 
 export type { NginxModel, Website, ServerBlock, Route, ManagementLevel } from '@vnm/nginx';
 
@@ -101,6 +103,9 @@ export interface ChangeInfo {
   /** Text to type before Apply (server name for stop/restart, domain for delete). */
   confirmText?: string;
   kind?: string;
+  /** What else the change affects, and how risky it is (computed by the planner). */
+  impact?: Impact;
+  risk?: Risk;
   createdAt: string;
 }
 
