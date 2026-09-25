@@ -60,6 +60,8 @@ Open **http://127.0.0.1:5173**, then:
 
 Stop with `Ctrl+C`. The demo database (`vnm_demo`) is reset each time it starts.
 
+> **Use `npm run dev`, not the demo, for your own servers.** Only `demo-server` is simulated; a server you add in demo mode connects for real, but it is deleted the next time the demo starts.
+
 The "System" card shows your own machine's details in demo mode, because the simulated server runs locally.
 
 ---
