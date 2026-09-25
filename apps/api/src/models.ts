@@ -46,6 +46,13 @@ const snapshotSchema = new Schema(
     files: [fileSchema],
     model: Schema.Types.Mixed,
     problems: [String],
+    /** Who manages Nginx here (native / docker / panel) and whether VNM may modify it (FR-404). */
+    environment: Schema.Types.Mixed,
+    /** Certificate metadata only — never key material (FR-408/409). */
+    certificates: Schema.Types.Mixed,
+    /** Log files the configuration writes, with formats (FR-1201). */
+    logs: Schema.Types.Mixed,
+    logFormats: Schema.Types.Mixed,
   },
   { minimize: false },
 );

@@ -5,7 +5,7 @@ import ssh2, { type Client as SshClient, type ConnectConfig } from 'ssh2';
 // ssh2 is CommonJS: take classes from the default export so it works under Node's native ESM.
 const { Client, utils: sshUtils } = ssh2;
 type Client = SshClient;
-import type { ExecResult, RawExec } from './remote.js';
+import type { ExecResult, RawExec, RawStream, StreamHandle } from './remote.js';
 
 export interface SshTarget {
   host: string;
@@ -91,6 +91,7 @@ export function checkTcp(host: string, port: number, timeoutMs = 5000): Promise<
 
 export interface SshConnection {
   exec: RawExec;
+  stream?: RawStream;
   hostKey: HostKeyInfo;
   close(): void;
   onClose(fn: () => void): void;
@@ -134,6 +135,7 @@ export function connect(target: SshTarget): Promise<SshConnection> {
       client.on('close', () => closeHandlers.forEach((f) => f()));
       resolve({
         exec: (command, stdin, timeoutMs) => execOn(client, command, stdin, timeoutMs),
+        stream: (command, stdinPrefix, onData, onExit) => streamOn(client, command, stdinPrefix, onData, onExit),
         hostKey: hostKey!,
         close: () => client.end(),
         onClose: (fn) => closeHandlers.push(fn),
@@ -173,4 +175,30 @@ function execOn(client: Client, command: string, stdin: Buffer | undefined, time
       stream.end();
     });
   });
+}
+
+function streamOn(client: Client, command: string, stdinPrefix: Buffer | undefined, onData: (c: Buffer) => void, onExit: (code: number | null) => void): StreamHandle {
+  let channel: import('ssh2').ClientChannel | null = null;
+  let closed = false;
+  client.exec(command, (err, stream) => {
+    if (err) return onExit(null);
+    channel = stream;
+    if (closed) return void stream.end();
+    stream.on('data', onData);
+    stream.stderr.on('data', () => {});
+    stream.on('close', (code: number | null) => onExit(code));
+    // Keep stdin open: the remote script stops following the log when it sees EOF.
+    if (stdinPrefix) stream.write(stdinPrefix);
+  });
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      if (channel) {
+        const ch = channel;
+        ch.end();
+        setTimeout(() => ch.close(), 2000).unref();
+      }
+    },
+  };
 }

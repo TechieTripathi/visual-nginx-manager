@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ExecResult, RawExec } from '../../src/ssh/remote.js';
+import type { ExecResult, RawExec, RawStream } from '../../src/ssh/remote.js';
 import { Remote } from '../../src/ssh/remote.js';
 
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -69,9 +69,18 @@ export const exec: RawExec = (command, stdin, timeoutMs) =>
     p.stdin.end(stdin ?? undefined);
   });
 
+/** Long-running command: stdin stays open until close(), like the real SSH channel. */
+export const stream: RawStream = (command, stdinPrefix, onData, onExit) => {
+  const p = spawn('sh', ['-c', command], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VNM_FAKE_ROOT: fake.root } });
+  p.stdout.on('data', onData);
+  p.on('close', (code) => onExit(code));
+  if (stdinPrefix) p.stdin.write(stdinPrefix);
+  return { close: () => p.stdin.end() };
+};
+
 const session = {
-  conn: { exec, hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:fake' }, close() {}, onClose() {} },
-  remote: new Remote(exec, 'root'),
+  conn: { exec, stream, hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:fake' }, close() {}, onClose() {} },
+  remote: new Remote(exec, 'root', undefined, 20_000, stream),
   privilege: 'root' as const,
   privilegeDetail: 'test-only simulated server',
 };

@@ -121,6 +121,66 @@ mode=$1; shift
 case "$mode" in 0700|0755) ;; *) exit 5 ;; esac
 for d do mkdir -p -m "$mode" -- "$d"; done`,
 
+  /**
+   * Read-only environment markers (FR-404), one "key=value" per line. $1 = nginx master pid (or empty).
+   * Used to tell native Nginx from Docker- or hosting-panel-managed Nginx.
+   */
+  environment: `pid=$1
+case "$pid" in ''|*[!0-9]*) pid='' ;; esac
+[ -f /.dockerenv ] && echo dockerenv=1
+if [ -n "$pid" ] && [ -r "/proc/$pid/cgroup" ]; then echo "cgroup=$(tr '\\n' ' ' < "/proc/$pid/cgroup")"; fi
+if command -v docker >/dev/null 2>&1; then
+  echo docker=1
+  docker ps --format '{{.Image}}|{{.Ports}}' 2>/dev/null | head -n 50 | sed 's/^/container=/'
+fi
+for d in /usr/local/cpanel /usr/local/psa /home/clp /www/server/panel /usr/local/directadmin /usr/local/hestia /usr/local/ispconfig /etc/webmin /usr/local/vesta /opt/webuzo /usr/local/CyberCP; do
+  [ -e "$d" ] && echo "panel=$d"
+done
+exit 0`,
+
+  /** Certificate renewal (FR-409). Args: Let's Encrypt certificate names to look up. */
+  certRenewal: `echo "timer=$(systemctl is-enabled certbot.timer 2>/dev/null || echo none)"
+echo "snaptimer=$(systemctl is-enabled snap.certbot.renew.timer 2>/dev/null || echo none)"
+[ -f /etc/cron.d/certbot ] && echo cron=1
+grep -qs acme.sh /etc/crontab /etc/cron.d/* /var/spool/cron/crontabs/* 2>/dev/null && echo acmesh=1
+for n do
+  case "$n" in *[!A-Za-z0-9._-]*|'') continue ;; esac
+  [ -f "/etc/letsencrypt/renewal/$n.conf" ] && echo "renewal=$n"
+done
+exit 0`,
+
+  /** For each path: "<path>\\t<size bytes>\\t<mtime epoch>" ("-" when missing). */
+  logStat: `for p do
+  if [ -f "$p" ]; then printf '%s\\t%s\\t%s\\n' "$p" "$(stat -c %s -- "$p")" "$(stat -c %Y -- "$p")"
+  else printf '%s\\t-\\t-\\n' "$p"; fi
+done`,
+
+  /**
+   * $1 = log file, $2 = lines, $3 = search (fixed string, case-insensitive; empty = none).
+   * Searches only the last $2 × 20 lines, so a huge file is never read in full.
+   */
+  readLog: `p=$1; n=$2; q=$3
+case "$n" in ''|*[!0-9]*) exit 2 ;; esac
+[ -f "$p" ] || { echo "log file not found" >&2; exit 3; }
+if [ -n "$q" ]; then tail -n "$((n * 20))" -- "$p" | grep -F -i -e "$q" | tail -n "$n"; else tail -n "$n" -- "$p"; fi
+exit 0`,
+
+  /** $1 = log file, $2 = bytes: the last $2 bytes (download, capped by the caller). */
+  downloadLog: `case "$2" in ''|*[!0-9]*) exit 2 ;; esac
+[ -f "$1" ] || { echo "log file not found" >&2; exit 3; }
+tail -c "$2" -- "$1"`,
+
+  /**
+   * $1 = log file: follow new lines (survives log rotation). Stops when VNM closes stdin (the viewer
+   * went away) and, as a backstop, after 30 minutes.
+   */
+  tailLog: `[ -f "$1" ] || { echo "log file not found" >&2; exit 3; }
+timeout 1800 tail -n 0 -F -- "$1" 2>/dev/null &
+t=$!
+cat > /dev/null
+kill "$t" 2>/dev/null
+exit 0`,
+
   /** $1 = pid file: prints the master pid. */
   readPid: `cat -- "$1" 2>/dev/null || true`,
 } as const;

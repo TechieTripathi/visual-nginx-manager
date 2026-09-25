@@ -11,6 +11,17 @@ export interface ExecResult {
 /** Runs one raw command string on the server. Implemented by SSH, and by a fake in tests. */
 export type RawExec = (command: string, stdin: Buffer | undefined, timeoutMs: number) => Promise<ExecResult>;
 
+export interface StreamHandle {
+  /** Stops the remote command: closes its stdin (the script sees EOF), then the channel. */
+  close(): void;
+}
+
+/**
+ * Starts a long-running command (live log tail). `stdinPrefix` (a sudo password) is written first and
+ * stdin is then kept open until `close()`.
+ */
+export type RawStream = (command: string, stdinPrefix: Buffer | undefined, onData: (chunk: Buffer) => void, onExit: (code: number | null) => void) => StreamHandle;
+
 export interface RunOptions {
   /** Run as root (via sudo unless we are root). */
   sudo?: boolean;
@@ -38,6 +49,7 @@ export class Remote {
     public readonly privilege: Privilege,
     private readonly sudoPassword?: string,
     private readonly defaultTimeoutMs = 20_000,
+    private readonly rawStream?: RawStream,
   ) {}
 
   get canWrite(): boolean {
@@ -73,6 +85,13 @@ export class Remote {
       return { command: `sudo -k -S -p '' -- ${cmd}`, stdin: Buffer.from(this.sudoPassword + '\n') };
     }
     throw new CommandRefused('this server connection has no root access (read-only mode)');
+  }
+
+  /** Long-running command (only VNM scripts, e.g. `tailLog`); the same allowlist and quoting rules apply. */
+  stream(argv: string[], opts: { sudo?: boolean }, onData: (chunk: Buffer) => void, onExit: (code: number | null) => void): StreamHandle {
+    if (!this.rawStream) throw new CommandRefused('streaming is not available on this connection');
+    const { command, stdin } = this.build(argv, { ...(opts.sudo ? { sudo: true } : {}) });
+    return this.rawStream(command, stdin, onData, onExit);
   }
 
   async run(argv: string[], opts: RunOptions = {}): Promise<ExecResult> {

@@ -1,11 +1,15 @@
-import { ChangeRefused } from '@vnm/nginx';
+import { ChangeRefused, lineParser } from '@vnm/nginx';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { encrypt } from './crypto.js';
 import { log, registerSecret } from './log.js';
 import { Change, Lock, publicServer, Server, Snapshot, type ServerDoc } from './models.js';
 import { changeEvents, runChange } from './pipeline.js';
-import { createChange, createHttpsChange, createRestore, createServiceChange, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
+import { allowedLog, certificatesView, downloadLog, DOWNLOAD_BYTES, logSources, MAX_LINES, readLog, statLogs } from './observe.js';
+import { assertModifiable, createChange, createHttpsChange, createRestore, createServiceChange, domainCheck, latestSnapshot, NotReady, runDiscovery } from './services.js';
+import type { EnvironmentInfo } from './environment.js';
+import { SCRIPTS } from './ssh/scripts.js';
+import type { Types } from 'mongoose';
 import { checkPrivateKey, checkTcp, connect, HostKeyChanged, HostKeyUnknown, SshError } from './ssh/connection.js';
 import { CommandRefused } from './ssh/remote.js';
 import { closeSession, forgetServer, getSession, hasSudoPassword, setSudoPassword, targetFor } from './ssh/sessions.js';
@@ -219,9 +223,131 @@ api.get(
       model: snap.model,
       problems: snap.problems,
       files: snap.files.map((f) => ({ path: f.path, realPath: f.realPath, loaded: f.loaded, utf8: f.utf8, error: f.error, lines: f.text ? f.text.split('\n').length : 0 })),
-      canWrite: session?.remote.canWrite ?? false,
+      // Read-only when the connection has no root access or another system manages Nginx (FR-404).
+      canWrite: (session?.remote.canWrite ?? false) && (snap.environment as EnvironmentInfo | undefined)?.canModify !== false,
       privilege: session?.privilege ?? s.privilege,
+      environment: snap.environment ?? null,
+      certificates: certificatesView(snap),
+      logs: logSources(snap),
     });
+  }),
+);
+
+/* ---------- certificates & logs (read-only) ---------- */
+
+api.get(
+  '/servers/:id/certificates',
+  h(async (req, res) => {
+    const s = await loadServer(String(req.params.id));
+    const snap = await latestSnapshot(s._id);
+    res.json({ certificates: snap ? certificatesView(snap) : [], discoveredAt: snap?.finishedAt ?? null });
+  }),
+);
+
+async function logContext(req: Request) {
+  const s = await loadServer(String(req.params.id));
+  const snap = await latestSnapshot(s._id);
+  if (!snap) throw new HttpError(409, 'Run discovery first.');
+  const session = await getSession(s);
+  return { s, snap, session, sudo: session.remote.canWrite };
+}
+
+function sourceOr403(snap: Parameters<typeof allowedLog>[0], path: unknown) {
+  const p = z.string().min(1).max(4096).parse(path);
+  const source = allowedLog(snap, p);
+  // Only files the Nginx configuration writes to: never an arbitrary path.
+  if (!source) throw new HttpError(403, 'That file is not a log file of this Nginx configuration.');
+  return source;
+}
+
+api.get(
+  '/servers/:id/logs',
+  h(async (req, res) => {
+    const { snap, session, sudo } = await logContext(req);
+    res.json({ sources: await statLogs(session.remote, logSources(snap), sudo) });
+  }),
+);
+
+api.get(
+  '/servers/:id/logs/read',
+  h(async (req, res) => {
+    const { snap, session, sudo } = await logContext(req);
+    const source = sourceOr403(snap, req.query.path);
+    const q = z
+      .object({ lines: z.coerce.number().int().min(1).max(MAX_LINES).default(1000), search: z.string().max(200).default(''), previous: z.enum(['0', '1']).default('0') })
+      .parse(req.query);
+    if (/[\r\n\0]/.test(q.search)) throw new HttpError(400, 'Search must be a single line.');
+    res.json(await readLog(session.remote, snap, source, { lines: q.lines, search: q.search, previous: q.previous === '1' }, sudo));
+  }),
+);
+
+api.get(
+  '/servers/:id/logs/download',
+  h(async (req, res) => {
+    const { snap, session, sudo } = await logContext(req);
+    const source = sourceOr403(snap, req.query.path);
+    const { file, data } = await downloadLog(session.remote, source, req.query.previous === '1', sudo);
+    const name = file.split('/').pop()!.replace(/[^A-Za-z0-9._-]/g, '_');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.setHeader('X-VNM-Truncated', data.length >= DOWNLOAD_BYTES ? '1' : '0');
+    res.send(data);
+  }),
+);
+
+/** Live tail over SSE. At most 3 per server; each ends after 30 minutes or when the viewer leaves. */
+const liveStreams = new Map<string, number>();
+const MAX_STREAMS = 3;
+
+api.get(
+  '/servers/:id/logs/stream',
+  h(async (req, res) => {
+    const { s, snap, session, sudo } = await logContext(req);
+    const source = sourceOr403(snap, req.query.path);
+    const id = String(s._id);
+    if ((liveStreams.get(id) ?? 0) >= MAX_STREAMS) throw new HttpError(429, `At most ${MAX_STREAMS} live logs per server. Close another live view first.`);
+    liveStreams.set(id, (liveStreams.get(id) ?? 0) + 1);
+
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    const send = (data: unknown) => res.write(`data: ${JSON.stringify(data)}\n\n`);
+    const parse = lineParser(source, (snap.logFormats ?? {}) as Record<string, string>);
+    let partial = '';
+    const pending: ReturnType<typeof parse>[] = [];
+    let done = false;
+    const handle = session.remote.stream(
+      ['sh', '-c', SCRIPTS.tailLog, 'sh', source.path],
+      { sudo },
+      (chunk) => {
+        partial += chunk.toString('utf8');
+        const lines = partial.split('\n');
+        partial = lines.pop()!;
+        for (const l of lines) if (l) pending.push(parse(l));
+        if (pending.length > 1000) pending.splice(0, pending.length - 1000); // the browser only keeps the newest anyway
+      },
+      (code) => {
+        send({ type: 'end', code });
+        cleanup();
+      },
+    );
+    const flush = setInterval(() => pending.length && send({ type: 'lines', lines: pending.splice(0) }), 250);
+    const beat = setInterval(() => res.write(': ping\n\n'), 15_000);
+    const limit = setTimeout(() => {
+      send({ type: 'end', reason: 'Live view stopped after 30 minutes. Start it again to continue.' });
+      cleanup();
+    }, 30 * 60_000);
+    function cleanup() {
+      if (done) return;
+      done = true;
+      clearInterval(flush);
+      clearInterval(beat);
+      clearTimeout(limit);
+      handle.close();
+      liveStreams.set(id, Math.max(0, (liveStreams.get(id) ?? 1) - 1));
+      res.end();
+    }
+    // The response closes when the browser goes away (req 'close' fires as soon as the request is read).
+    res.on('close', cleanup);
+    send({ type: 'start', path: source.path });
   }),
 );
 
@@ -354,6 +480,12 @@ api.post(
   h(async (req, res) => {
     const c = await loadChange(String(req.params.id));
     if (c.status !== 'previewed') throw new HttpError(409, `This change is already ${c.status}.`);
+    // Re-check at apply time: the environment may have been detected after this preview was made.
+    try {
+      assertModifiable(await latestSnapshot(c.serverId as Types.ObjectId));
+    } catch (e) {
+      throw new HttpError(409, (e as Error).message);
+    }
     // Stop/restart and deleting a website need the name typed (FR-1302, US-606).
     if (c.confirmText) {
       const { confirm } = z.object({ confirm: z.string().optional() }).parse(req.body ?? {});
@@ -410,7 +542,7 @@ api.get(
       if (e.type === 'done') cleanup();
     };
     changeEvents.on(id, onEvent);
-    req.on('close', cleanup);
+    res.on('close', cleanup);
 
     const c = await loadChange(id).catch((e) => {
       cleanup();
