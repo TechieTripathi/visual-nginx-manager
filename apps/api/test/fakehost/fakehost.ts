@@ -1,6 +1,7 @@
 /**
  * TEST-ONLY simulated server. VNM's real shell scripts run in a local shell against a temp directory
- * that looks like /etc/nginx, with fake `nginx`, `ps`, `ss`, `curl`, `openssl`, `certbot` and `mkdir` on PATH.
+ * that looks like /etc/nginx, with fake `nginx`, `systemctl`, `ps`, `ss`, `curl`, `openssl`, `certbot` and `mkdir` on PATH.
+ * A real Nginx on the machine running the tests is never touched (see `isolate`).
  * Tests replace SSH sessions with `vi.mock('../src/ssh/sessions.js', …sessionsMock)`; the app itself
  * has no way to use this.
  */
@@ -53,9 +54,26 @@ export function destroyFakeHost(): void {
   fake.root = '';
 }
 
+/**
+ * VNM looks for Nginx in fixed places before PATH, so on a machine with Nginx installed the tests would
+ * run, reload and stop the real one. Hide those paths, and refuse any other command that names one.
+ * Also hide what environment detection reads from the machine itself (containers, Docker, hosting panels):
+ * inside a dev container, VNM would rightly call the fake server read-only.
+ */
+const REAL_NGINX = /\/usr\/(?:local\/)?(?:nginx\/)?s?bin\/nginx\b/;
+function isolate(command: string): string {
+  const safe = command.replace(new RegExp(`for p in (?:${REAL_NGINX.source}\\s*)+;`), 'for p in /nonexistent/nginx;');
+  if (REAL_NGINX.test(safe)) throw new Error(`Test command would use the real Nginx: ${safe}`);
+  return safe
+    .replaceAll('/.dockerenv', '/nonexistent/dockerenv')
+    .replaceAll('/proc/$pid/cgroup', '/nonexistent/cgroup')
+    .replaceAll('command -v docker', 'command -v vnm-no-docker')
+    .replace(/for d in \/usr\/local\/cpanel [^;]*;/, 'for d in /nonexistent/panel;');
+}
+
 export const exec: RawExec = (command, stdin, timeoutMs) =>
   new Promise<ExecResult>((resolve, reject) => {
-    const p = spawn('sh', ['-c', command], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VNM_FAKE_ROOT: fake.root } });
+    const p = spawn('sh', ['-c', isolate(command)], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VNM_FAKE_ROOT: fake.root } });
     const out: Buffer[] = [];
     let err = '';
     const t = setTimeout(() => p.kill(), timeoutMs);
@@ -71,7 +89,7 @@ export const exec: RawExec = (command, stdin, timeoutMs) =>
 
 /** Long-running command: stdin stays open until close(), like the real SSH channel. */
 export const stream: RawStream = (command, stdinPrefix, onData, onExit) => {
-  const p = spawn('sh', ['-c', command], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VNM_FAKE_ROOT: fake.root } });
+  const p = spawn('sh', ['-c', isolate(command)], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, VNM_FAKE_ROOT: fake.root } });
   p.stdout.on('data', onData);
   p.on('close', (code) => onExit(code));
   if (stdinPrefix) p.stdin.write(stdinPrefix);

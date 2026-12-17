@@ -1,0 +1,9 @@
+#!/bin/sh
+# Fake systemctl for tests only: no unit is active or enabled, so VNM controls the fake nginx directly
+# and the services of the machine running the tests are never touched.
+case "$1" in
+  is-active) exit 3 ;;
+  is-enabled) exit 1 ;;
+  show) exit 0 ;;
+  *) echo "fake systemctl: refused: $*" >&2; exit 1 ;;
+esac
