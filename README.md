@@ -12,6 +12,8 @@ No agent runs on the server; only Let's Encrypt needs `certbot` there.
 
 > **Status: early (0.1).** Try it on a non-production server first.
 
+![The Websites page: every site on the server with its type, target, HTTPS status and whether VNM can edit it](docs/screenshots/websites.png)
+
 ## Features
 
 - **See everything:** websites, domains, routes, proxy targets, redirects, certificates and disabled sites, each linked to its file and line.
@@ -23,6 +25,18 @@ No agent runs on the server; only Let's Encrypt needs `certbot` there.
 - **Teams:** accounts, roles, per-server access and an audit log.
 
 If Nginx is managed by Docker or a hosting panel (cPanel, Plesk, …), VNM shows everything but doesn't change it.
+
+## Screenshots
+
+| 1. Review the change | 2. Apply it, step by step |
+|---|---|
+| ![Preview of a proxy target change, with its risk, the affected website and the diff](docs/screenshots/change-preview.png) | ![The applied change: backup, write, nginx -t, reload and health checks all passed](docs/screenshots/change-applied.png) |
+
+**Certificates:** what each site uses, when it expires and how it renews.
+
+![The Certificates page, with one certificate that expires in 11 days](docs/screenshots/certificates.png)
+
+<sub>Taken on a simulated server with example data.</sub>
 
 ## Quick start
 

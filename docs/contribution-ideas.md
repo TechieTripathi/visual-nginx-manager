@@ -12,7 +12,7 @@ No deep knowledge of the code needed.
 | Idea | Where to start |
 |---|---|
 | Add an anonymised config layout to the test corpus | `packages/nginx/test/corpus/`: copy a case folder and edit its `case.json` |
-| Add screenshots or a short demo GIF to the README | Use a test server with `example.com` names |
+| Add a short demo GIF to the README | Use a test server with `example.com` names; current screenshots are in `docs/screenshots/` |
 | Write a guide for running VNM as a service, behind an HTTPS reverse proxy | `docs/`; settings are in the [user guide](user-guide.md#8-settings-environment-variables) |
 | Load pages on demand: the web bundle is over 600 kB | `apps/web/src/main.tsx` |
 | Add a dark theme switch | Colours are tokens in `apps/web/src/index.css` |
