@@ -1,0 +1,28 @@
+name: Nginx config VNM gets wrong
+description: Share a configuration that VNM reads incorrectly or can't read, so it can become a test case
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Anonymise it first.** Replace real domains with `example.com`, public IP addresses with `203.0.113.10`,
+        and remove passwords, tokens and keys. Issues are public.
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration (anonymised)
+      description: The smallest set of files that shows the problem. Put each file's path in a comment above it.
+      render: nginx
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What VNM shows, and what it should show
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: Server OS, Nginx version (nginx -v), and any panel or tool that wrote the files

@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/TechieTripathi/visual-nginx-manager.git" },
+  "bugs": "https://github.com/TechieTripathi/visual-nginx-manager/issues",
+  "homepage": "https://github.com/TechieTripathi/visual-nginx-manager#readme",
   "description": "Visual Nginx Manager — discover and safely edit existing Nginx configuration over SSH",
   "type": "module",
   "workspaces": [
