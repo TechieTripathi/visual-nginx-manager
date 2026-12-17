@@ -111,7 +111,8 @@ describe('configuration corpus', () => {
       for (const sc of buildScopes(a.config).all) for (const n of SITE_SETTINGS) expect(() => resolveEffective(sc, n)).not.toThrow();
     });
 
-    it('every planner either produces a safe plan or refuses with a reason', () => {
+    // Plans every change for every site: seconds on the large case, so slow CI machines need more than the default 5 s.
+    it('every planner either produces a safe plan or refuses with a reason', { timeout: 30_000 }, () => {
       for (const req of requests(a)) {
         let plan;
         try {
