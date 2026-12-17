@@ -24,7 +24,7 @@
     "start": "npm run build && node --env-file-if-exists=.env.prod apps/api/dist/index.js"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.5",
+    "@eslint/js": "^10.0.1",
     "@types/node": "^22.19.0",
     "concurrently": "^9.2.1",
     "eslint": "^9.39.5",
