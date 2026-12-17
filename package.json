@@ -25,7 +25,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
-    "@types/node": "^22.19.0",
+    "@types/node": "^26.6.12",
     "concurrently": "^9.2.1",
     "eslint": "^9.39.5",
     "eslint-plugin-react-hooks": "^7.0.1",
