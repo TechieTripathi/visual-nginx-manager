@@ -11,13 +11,36 @@ Please read this page before you open a pull request.
 - **Requirement IDs** (`FR-…`, `NFR-…`, `US-…`, G1–G4) are stable. Mention them in code comments, tests and
   commit messages. If your change shows the PRD is wrong, update the PRD in the same pull request.
 
+## What you can contribute
+
+Looking for something to build? See [docs/contribution-ideas.md](docs/contribution-ideas.md).
+
+| Type | Examples | Issue first? |
+|---|---|---|
+| **Bug fix** | wrong parsing, a misleading error, a broken screen | Only if the fix is large |
+| **Config sample** | an anonymised real-world layout for the test corpus | No |
+| **Tests** | missing cases, web tests | No |
+| **Documentation** | guides, corrections, screenshots | No |
+| **UI and accessibility** | keyboard use, contrast, small screens, clearer wording | Only for a redesign |
+| **New feature** | a new kind of change, a new page | Yes |
+| **Platform support** | another Linux distribution or Nginx build | Yes |
+| **Safety or security** | anything in the apply pipeline, SSH, accounts or encryption | Yes; report vulnerabilities [privately](SECURITY.md) |
+| **Dependencies** | upgrades that fix a problem | Only for major versions or new packages |
+
+These are unlikely to be merged:
+
+- anything that skips the preview, backup or rollback steps
+- editing configuration owned by Docker or a hosting panel
+- features outside the product's scope: app deployment, or managing containers, databases, firewalls or DNS records (PRD 7.2)
+- large reformatting or refactoring without an agreed issue
+
 ## Set up
 
 You need Node ≥ 22 and a local MongoDB (default `127.0.0.1:27017`).
 
 ```sh
 npm ci
-cp .env.example .env
+cp .env.example .env # optional: the defaults work with a local MongoDB
 npm run dev          # API on :5170, web on :5173
 ```
 
@@ -32,12 +55,15 @@ CI runs these, and all of them must pass:
 ```sh
 npm run lint
 npm run typecheck
-npm test             # pipeline tests need local MongoDB; they are skipped without it
+npm test             # 54 API tests need local MongoDB; they are skipped without it
 npm audit --audit-level=critical
 ```
 
-`apps/api` and `apps/web` import `@vnm/nginx` from its built `dist/`. After changing `packages/nginx/src`,
-run `npm run build -w @vnm/nginx`.
+CI runs MongoDB, so start it locally too before changing `apps/api` (the [README](README.md#quick-start) has a
+Docker command).
+
+Outside the tests, `apps/api` and `apps/web` import `@vnm/nginx` from its built `dist/`. After changing
+`packages/nginx/src`, run `npm run build -w @vnm/nginx`.
 
 ## How the code is laid out
 
@@ -65,6 +91,8 @@ Pull requests that break these rules won't be merged.
 - Never reload when `nginx -t` fails. Never run `certbot --nginx`.
 - Credentials are encrypted at rest, never returned by the API and never logged. Log through `log.ts`.
 - New write paths must call `services.ts#assertModifiable`.
+- Every route for a server or a change must load it with `loadServer(req)` or `loadChange(req)`, which check
+  that the user has access.
 - New routes keep the Host-header check and the `x-vnm-request: 1` requirement.
 - The UI never shows status by colour alone (NFR-503).
 
@@ -78,6 +106,7 @@ Pull requests that break these rules won't be merged.
 
 ## Pull requests
 
+- Fork the repository, branch from `main`, and open the pull request against `main`.
 - Keep each pull request to one topic, and explain *why* as well as *what*.
 - Write commit messages in the imperative mood ("Add …", "Fix …") and include the requirement IDs.
 - By contributing, you agree that your work is licensed under the project's [MIT License](LICENSE).

@@ -4,7 +4,24 @@
 
 Requirement IDs: <!-- e.g. FR-402 -->
 
+## Type of change
+
+- [ ] Bug fix
+- [ ] New feature
+- [ ] Config sample or tests
+- [ ] Documentation
+- [ ] UI or accessibility
+- [ ] Platform support
+- [ ] Safety or security
+- [ ] Dependencies, build or refactoring
+
+## How it was tested
+
+<!-- Tests added, and what you tried by hand (OS and Nginx version of the test VM). -->
+
 ## Checklist
+
+Skip the lines that don't apply.
 
 - [ ] `npm run lint`, `npm run typecheck` and `npm test` pass
 - [ ] Config changes go through an intent and `planChange` (no pipeline bypass)
